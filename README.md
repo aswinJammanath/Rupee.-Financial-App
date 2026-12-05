@@ -9,14 +9,10 @@ From the source directory, run `python3 -m http.server 3000 --bind 127.0.0.1` an
 ## Publish with GitHub Pages
 
 1. Create a GitHub repository and extract the source archive.
-2. Upload the HTML, CSS, JavaScript files and this README to the root of the repository's default branch. Commit the files.
+2. Upload `index.html`, `style.css`, `app.js`, `csv-import.js`, `backup.js` and this README to the root of the repository's default branch. Commit the files.
 3. Under **Settings → Pages**, choose **Deploy from a branch**, then select the default branch and **/ (root)**. Save and open the URL GitHub provides.
 
 The app has no build step, server database or API key. Publish the source files and keep your backups and CSVs in private storage. Financial data lives in the browser profile and origin where it was entered. When moving to a new URL or browser, download a backup from your existing workspace and restore it in the new one.
-
-## Filter the Overview
-
-Choose a day, week, month or custom date range and check the categories you want to include. The activity totals, cash flow chart, spending breakdown and recent transactions reflect those filters. Net worth and total owed show current balances across all accounts. Weeks begin on Monday, and custom ranges include both endpoint dates.
 
 ## Export and projections
 
@@ -27,12 +23,6 @@ The optional checkbox includes account names and transaction descriptions. With 
 ### Import a Rupee CSV
 
 Choose **Help & insights → Import CSV** and select an original file downloaded from Rupee. Review the record counts and confirm to replace the current ledger. If names and descriptions were omitted from that export, the imported ledger uses the generic labels and transaction types. CSV import retains your current appearance settings. Use the original export file, since a spreadsheet editor can change column values when resaving a CSV.
-
-### Import a MyMoney CSV
-
-1. Choose **Help & insights → Import MyMoney** and select an export with the headers `Time, Type, Amount, Categories, Account, Notes`. Pick the day/month/year or month/day/year order that matches the export. Year-first dates are recognised automatically.
-2. If a transfer lists only one account, choose the source and destination when prompted. For transfers with both accounts in a field such as `Savings → Cash`, Rupee uses the arrow to determine the direction.
-3. Review the counts and confirm if you want to replace your ledger. The import treats amounts as INR, stores notes as transaction descriptions, and creates accounts with a zero opening balance. Update the account types and opening balances in **Accounts** using the balances before the first imported transaction.
 
 ### Download and restore an encrypted backup
 
