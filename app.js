@@ -56,7 +56,6 @@ function initial(sample) {
 const key = 'rupee-finance-v1';
 let state;
 try { state = JSON.parse(localStorage.getItem(key)) || initial(true); } catch { state = initial(true); }
-let selectedMonth = indiaDate().slice(0,7);
 let query = '', typeFilter = '';
 let toastTimer;
 const content = document.querySelector('#content');
@@ -96,83 +95,15 @@ const button = (action, label, symbol, extra='') => `<button class="button ${ext
 const heading = (title, text, action='') => `<div class="page-head"><div><h1>${title}</h1><p>${text}</p></div>${action}</div>`;
 const stat = (label, amount, sub, symbol, tone='') => `<article class="card"><div class="stat-top"><span class="badge-icon ${tone}">${icon(symbol)}</span>${label}</div><div class="big-number">${money(amount)}</div><small>${sub}</small></article>`;
 
-function cashChart() {
- const months = Array.from({length:6},(_,index)=>monthAt(selectedMonth,index-5));
- const totals = months.map(month=>{ const entries=periodEntries(month); return [sum(entries,'income'),sum(entries,'expense')]; });
- return `<canvas class="chart" role="img" aria-label="${escape(months.map((month,index)=>displayDate(month+'-01')+' income '+money(totals[index][0])+', expenses '+money(totals[index][1])).join('. '))}"></canvas>`;
-}
-function drawChart() {
- const canvas=document.querySelector('.chart');
- if (!canvas) return;
- const {width,height}=canvas.getBoundingClientRect();
- const ratio=window.devicePixelRatio || 1;
- canvas.width=width*ratio;
- canvas.height=height*ratio;
- const ctx=canvas.getContext('2d');
- ctx.scale(ratio,ratio);
- const months=Array.from({length:6},(_,index)=>monthAt(selectedMonth,index-5));
- const totals=months.map(month=>{const entries=periodEntries(month); return [sum(entries,'income'),sum(entries,'expense')];});
- const step=Math.max(25000,Math.ceil(Math.max(...totals.flat())/100000)*25000);
- const top=12, bottom=height-25, left=48, right=width-4, spacing=(right-left)/6;
- const font=getComputedStyle(document.documentElement).getPropertyValue('--font');
- ctx.font='11px '+font;
- ctx.textBaseline='middle';
- for(let tick=0;tick<=4;tick++){
-  const y=bottom-(bottom-top)*tick/4;
-  ctx.strokeStyle='#e9ebf4';ctx.setLineDash(tick?[3,4]:[]);
-  ctx.beginPath();ctx.moveTo(left,y);ctx.lineTo(right,y);ctx.stroke();
-  ctx.fillStyle='#687189';ctx.textAlign='right';
-  const value=tick*step/100;
-  ctx.fillText(value>=1000 ? '₹'+new Intl.NumberFormat('en-IN',{notation:'compact',maximumFractionDigits:1}).format(value) : money(value*100),left-8,y);
- }
- totals.forEach(([income,expense],index)=>{
-  const center=left+spacing*(index+.5), bar=Math.min(22,spacing*.28);
-  [[income,center-bar-2,state.appearance.accent],[expense,center+2,'#c4c2fa']].forEach(([value,x,color])=>{
-   if(!value)return;
-   const h=(bottom-top)*value/(4*step);
-   ctx.fillStyle=color;ctx.beginPath();ctx.roundRect(x,bottom-h,bar,h,[4,4,0,0]);ctx.fill();
-  });
-  ctx.textAlign='center';ctx.fillStyle='#687189';
-  ctx.fillText(new Intl.DateTimeFormat('en-IN',{month:'short',timeZone:'UTC'}).format(new Date(months[index]+'-01')),center,bottom+15);
- });
-}
-const chartColors = ['var(--accent)','#8b81ef','#4bbcaf','#f0ae63','#ed8caf','#a9b6d0'];
-function spendingChart(entries, total) {
- const byCategory=new Map();
- entries.filter(entry=>entry.type==='expense').forEach(entry=>byCategory.set(entry.category,(byCategory.get(entry.category)||0)+entry.amount));
- let groups=[...byCategory].sort((a,b)=>b[1]-a[1]);
- if (groups.length>6) groups=[...groups.slice(0,5),[null,groups.slice(5).reduce((sum,group)=>sum+group[1],0)]];
- let start=0;
- const stops=groups.map(([,amount],index)=>{const next=start+amount/total*100; const stop=`${chartColors[index]} ${start}% ${next}%`; start=next; return stop;});
- return `<div class="spending"><div class="donut" style="background:${total?'conic-gradient('+stops.join(',')+')':'#eef0f6'}"><div class="donut-center"><strong>${money(total)}</strong><small>Total spent</small></div></div><div class="category-legend">${groups.map(([id,amount],index)=>`<div class="category-line"><span><i class="dot" style="background:${chartColors[index]}"></i>${escape(id?categoryName(id):'Other')}</span><strong>${Math.round(amount/total*100)}%</strong></div>`).join('') || '<small>No expenses this month.</small>'}</div></div>`;
-}
-
 function table(entries, editable=false) {
  if(!entries.length)return '<div class="empty">No transactions to show.</div>';
  return `<div class="table-scroll"><table><thead><tr><th scope="col">Description</th><th scope="col">Category</th><th scope="col">Account</th><th scope="col">Date</th><th scope="col" class="money">Amount</th>${editable?'<th scope="col">Edit</th>':''}</tr></thead><tbody>${entries.map(entry=>{
  const [symbol,tone,sign]={income:['down','mint','+'],expense:['up','rose','−'],transfer:['swap','blue','']}[entry.type];
  const accounts=escape(accountName(entry.account))+(entry.type==='transfer'?' → '+escape(accountName(entry.destination)):'');
- return `<tr><td><div class="transaction-title"><span class="badge-icon ${tone}">${icon(symbol)}</span>${escape(entry.name)}</div></td><td><span class="pill">${entry.type==='transfer'?'Transfer':escape(categoryName(entry.category))}</span></td><td>${accounts}</td><td>${displayDate(entry.date)}</td><td class="money ${entry.type}">${sign}${money(entry.amount)}</td>${editable?`<td><button class="icon-btn" data-action="edit-entry" data-id="${entry.id}" aria-label="Edit ${escape(entry.name)}">${icon('edit')}</button></td>`:''}</tr>`;
+ return `<tr><td><div class="transaction-title"><span class="badge-icon ${tone}">${icon(symbol)}</span><span class="entry-description" title="${escape(entry.name)}">${escape(entry.name)}</span></div></td><td><span class="pill">${entry.type==='transfer'?'Transfer':escape(categoryName(entry.category))}</span></td><td>${accounts}</td><td>${displayDate(entry.date)}</td><td class="money ${entry.type}">${sign}${money(entry.amount)}</td>${editable?`<td><button class="icon-btn" data-action="edit-entry" data-id="${entry.id}" aria-label="Edit ${escape(entry.name)}">${icon('edit')}</button></td>`:''}</tr>`;
  }).join('')}</tbody></table></div>`;
 }
 
-function overview() {
- const entries=periodEntries(selectedMonth);
- const amounts=Object.values(balances());
- const net=amounts.reduce((total,value)=>total+value,0);
- const debt=-amounts.reduce((total,value)=>total+Math.min(0,value),0) || 0;
- const income=sum(entries,'income'), spending=sum(entries,'expense');
- return heading('Your money at a glance','A simple view of what you have, earn and spend.',`<label class="date-picker">${icon('calendar')}<input type="month" aria-label="Dashboard month" id="month" value="${selectedMonth}"></label>`)
- + (state.sample?`<div class="sample"><span>${icon('info')}You’re viewing sample data. Start fresh when you’re ready to add your own.</span><button class="text-button" data-action="clear-demo">Start fresh ${icon('chevron')}</button></div>`:'')
- + `<section class="stats" aria-label="Financial summary">
- ${stat('Net worth',net,'Current assets less balances owed','wallet')}
- ${stat('Income',income,'Selected month','down','mint')}
- ${stat('Expenses',spending,'Selected month','up','rose')}
- ${stat('Total owed',debt,'Current outstanding balances','card','amber')}
- </section><div class="analytics"><section class="panel"><div class="panel-head"><div><h2>Cash flow</h2><p>Income and expenses over six months</p></div><div class="legend"><span><i class="dot" style="background:var(--accent)"></i>Income</span><span><i class="dot" style="background:#c4c2fa"></i>Expenses</span></div></div>${cashChart()}</section>
- <section class="panel"><div class="panel-head"><div><h2>Spending breakdown</h2><p>Expenses by category</p></div></div>${spendingChart(entries,spending)}</section></div>
- <section class="panel"><div class="panel-head"><div><h2>Recent transactions</h2><p>Activity for the selected month</p></div><a class="text-button" href="#transactions">View all ${icon('chevron')}</a></div>${table(latest(entries).slice(0,5))}</section>`;
-}
 const accountSymbol = type => type==='wallet'?'wallet':type;
 function accountsPage() {
  const amounts=balances();
@@ -326,29 +257,82 @@ function openWorkspaceImport(format) {
  const passwordField = csv?'':input('Backup password','password','','type="password" required maxlength="256" autocomplete="off"');
  showFileDialog(label,`<p>${instructions}</p>${fileField}${passwordField}`,
   'Review file','Reading…',async data=>{
-   const file=data.get('file');
-   if (!file?.size) throw new Error('Choose a file with data in it.');
-   if (file.size>20*1024*1024) throw new Error('Choose a file smaller than 20 MB.');
-   const contents=await file.text();
+   const contents=await readWorkspaceFile(data.get('file'));
    if (csv) return {...parseRupeeCsv(contents),appearance:{...state.appearance}};
    return restoreRupeeBackup(contents,data.get('password'));
-  },workspace=>reviewWorkspaceImport(workspace,csv));
+  },workspace=>reviewWorkspaceImport(workspace,format));
 }
 
-function reviewWorkspaceImport(workspace,csv) {
+function readWorkspaceFile(file) {
+ if (!file?.size) throw new Error('Choose a file with data in it.');
+ if (file.size>20*1024*1024) throw new Error('Choose a file smaller than 20 MB.');
+ return file.text();
+}
+
+function openMyMoneyImport() {
+ showFileDialog('Import MyMoney CSV',
+  `<p>Choose an export with the columns Time, Type, Amount, Categories, Account and Notes.</p>
+   ${input('MyMoney CSV file','file','','type="file" accept=".csv,text/csv" required')}
+   ${select('Date order in file','dateOrder',[['DMY','Day / month / year'],['MDY','Month / day / year']],'DMY')}
+   <small>Dates beginning with a four-digit year are read automatically.</small>`,
+  'Review file','Reading…',async data=>{
+   const contents=await readWorkspaceFile(data.get('file'));
+   const dateOrder=data.get('dateOrder');
+   return {contents,dateOrder,parsed:parseMyMoneyCsv(contents,{dateOrder})};
+  },({contents,dateOrder,parsed})=>{
+   if (parsed.workspace) reviewMyMoneyImport(parsed.workspace);
+   else mapMyMoneyTransfers(contents,dateOrder,parsed);
+  });
+}
+
+function mapMyMoneyTransfers(contents,dateOrder,{accountNames,pendingTransfers}) {
+ const rows = pendingTransfers.map(({rowNumber,date,amount,account,category,notes})=>`
+  <fieldset class="transfer-fields">
+   <legend>Record ${rowNumber} · ${displayDate(date)} · ${money(amount)}</legend>
+   <p>${account?`The file lists ${escape(account)}.`:'The account field is blank.'}</p>
+   ${category?`<small>Category shown as ${escape(category)}</small>`:''}
+   ${notes?`<small>${escape(notes)}</small>`:''}
+   <div class="form-pair">
+    ${input('From account','from-'+rowNumber,'','required maxlength="2000" list="mymoney-accounts"')}
+    ${input('To account','to-'+rowNumber,'','required maxlength="2000" list="mymoney-accounts"')}
+   </div>
+  </fieldset>`).join('');
+ showFileDialog('Match transfer accounts',
+  `<p>Choose where each transfer came from and went. Select an account from the file or type a new name.</p>
+   <datalist id="mymoney-accounts">${accountNames.map(name=>`<option value="${escape(name)}"></option>`).join('')}</datalist>
+   ${rows}`,
+  'Review import','Checking…',data=>{
+   const transfers=Object.fromEntries(pendingTransfers.map(({rowNumber})=>[rowNumber,{
+    from:data.get('from-'+rowNumber),to:data.get('to-'+rowNumber)
+   }]));
+   const {workspace}=parseMyMoneyCsv(contents,{dateOrder,transfers});
+   if (!workspace) throw new Error('Enter both accounts for each transfer.');
+   return workspace;
+  },reviewMyMoneyImport);
+}
+
+function reviewMyMoneyImport(workspace) {
+ reviewWorkspaceImport({...workspace,appearance:{...state.appearance}},'mymoney');
+}
+
+function reviewWorkspaceImport(workspace,format) {
+ const backup=format==='backup';
+ const myMoney=format==='mymoney';
  const count = (items,singular,plural=singular+'s')=>items.length+' '+(items.length===1?singular:plural);
  const summary = [count(workspace.accounts,'account'),count(workspace.categories,'category','categories'),count(workspace.transactions,'transaction')].join(' · ');
- show(csv?'Import this workspace?':'Restore this workspace?',
+ show(backup?'Restore this workspace?':myMoney?'Import this MyMoney ledger?':'Import this workspace?',
   `<p><strong>${summary}</strong>${workspace.sample?' · Sample data':''}</p>
-   <p>This replaces the accounts, categories and transactions in this browser${csv?'':' along with your appearance settings'}. Download a backup first if you need to keep your current workspace.</p>`,()=>{
+   ${myMoney?'<p>MyMoney’s CSV has no opening balances or account types. Imported accounts start with a zero opening balance. You can update these details in Accounts.</p>':''}
+   <p>This replaces the accounts, categories and transactions in this browser${backup?' along with your appearance settings':''}. Download a backup first if you need to keep your current workspace.</p>`,()=>{
    try { localStorage.setItem(key,JSON.stringify(workspace)); }
    catch { return 'Could not save the workspace in browser storage. Check your available storage and try again.'; }
    state=workspace;
+   resetOverviewCategoryFilters();
    dialog.close();
    render();
-   notify(csv?'CSV imported.':'Backup restored.');
+   notify(backup?'Backup restored.':myMoney?'MyMoney ledger imported.':'CSV imported.');
   });
- dialogContent.querySelector('[type=submit]').textContent=csv?'Replace with CSV':'Restore workspace';
+ dialogContent.querySelector('[type=submit]').textContent=backup?'Restore workspace':myMoney?'Replace with MyMoney data':'Replace with CSV';
 }
 
 async function copyProjectionPrompt() {
@@ -387,7 +371,7 @@ function insightsPage() {
    <section class="panel"><div class="panel-head"><div><h2>CSV export & import</h2><p>Use a Rupee CSV in Google Sheets, with AI, or to move your ledger.</p></div></div>
     <div class="form-grid"><label class="check-label"><input type="checkbox" id="include-labels"> Include account names and transaction descriptions</label>
     <small>By default, the file uses generic account labels and omits descriptions. Dates, amounts and category names are always included. Review the file before sharing it.</small>
-    <div class="data-actions">${button('export-csv','Download CSV','download','primary')}${button('import-csv','Import CSV','up')}</div>
+    <div class="data-actions">${button('export-csv','Download CSV','download','primary')}${button('import-csv','Import CSV','up')}${button('import-mymoney','Import MyMoney','up')}</div>
     <p>In Google Sheets, choose <strong>File → Import → Upload</strong> and select the CSV.</p></div>
    </section>
    <section class="panel"><div class="panel-head"><div><h2>Manual backup & restore</h2><p>Save a password-encrypted copy of your entire workspace to your device.</p></div></div>
@@ -458,7 +442,7 @@ function editEntry(entry) {
  const account=entry?.account || accounts[0][0];
  show(entry?'Edit transaction':'Add transaction',
   `${select('Type','type',[['expense','Expense'],['income','Income'],['transfer','Transfer']],type)}
-  ${input('Description','name',entry?.name,'required maxlength="80" placeholder="e.g. Grocery run"')}
+  <label class="field">Description<textarea class="entry-notes" name="name" rows="2" required maxlength="2000" placeholder="e.g. Grocery run">${escape(entry?.name)}</textarea></label>
   <div class="form-pair">${input('Amount (₹)','amount',entry?entry.amount/100:'','required inputmode="decimal" placeholder="0.00"')}
   ${input('Date','date',entry?.date || indiaDate(),'required type="date" min="0001-01-01" max="9999-12-31"')}</div>
   <div id="entry-account">${select('Account','account',accounts,account)}</div><div id="entry-extra"></div>`,
@@ -500,7 +484,7 @@ function editEntry(entry) {
 }
 function editAccount(account) {
  show(account?'Edit account':'Add account',
- `${input('Account name','name',account?.name,'required maxlength="60" placeholder="e.g. HDFC Savings"')}
+ `${input('Account name','name',account?.name,`required maxlength="${Math.max(60,account?.name.length || 0)}" placeholder="e.g. HDFC Savings"`)}
  ${select('Account type','type',Object.entries(types),account?.type || 'bank')}
  <div class="field"><label for="opening" id="opening-label">Opening balance (₹)</label><input id="opening" name="opening" value="${account?(isDebt(account.type)?-account.opening:account.opening)/100:0}" required inputmode="decimal"><small id="opening-help"></small></div>`,
  data=>{
@@ -534,7 +518,7 @@ function editAccount(account) {
 }
 function editCategory(category) {
  show(category?'Edit category':'Add category',
- `${input('Category name','name',category?.name,'required maxlength="40"')}
+ `${input('Category name','name',category?.name,`required maxlength="${Math.max(40,category?.name.length || 0)}"`)}
  ${category?`<p class="pill">${category.type==='income'?'Income':'Expense'}</p>`:select('Type','type',[['expense','Expense'],['income','Income']],'expense')}`,
  data=>{
   const name=data.get('name').trim(),type=category?.type || data.get('type');
@@ -561,6 +545,7 @@ document.addEventListener('click',event=>{
   'close':()=>dialog.close(),
   'export-csv':downloadFinanceCsv,
   'import-csv':()=>openWorkspaceImport('csv'),
+  'import-mymoney':openMyMoneyImport,
   'download-backup':openBackupDownload,
   'restore-backup':()=>openWorkspaceImport('backup'),
   'copy-prompt':copyProjectionPrompt,
@@ -573,7 +558,7 @@ document.addEventListener('click',event=>{
   'reset-appearance':()=>{state.appearance={...defaults};save('Appearance reset.');document.querySelector('[data-action=reset-appearance]')?.focus();},
   'clear-demo':()=>confirmAction('Start with a clean workspace?','This clears all accounts, transactions and category changes in this workspace. Your appearance preferences are kept.','Start fresh',()=>{
    const appearance=state.appearance;
-   state=initial(false);state.appearance=appearance;finish('Your workspace is ready.');
+   state=initial(false);state.appearance=appearance;resetOverviewCategoryFilters();finish('Your workspace is ready.');
   })
  };
  actions[action]?.();
@@ -581,7 +566,6 @@ document.addEventListener('click',event=>{
 document.querySelector('#new-entry').addEventListener('click',()=>editEntry());
 document.addEventListener('change',event=>{
  const {id,value}=event.target;
- if(id==='month' && value){selectedMonth=value;render();document.querySelector('#month')?.focus();}
  if(id==='type-filter'){typeFilter=value;document.querySelector('#transaction-results').innerHTML=table(filteredTransactions(),true);}
  const preferences={'custom-accent':'accent','font-choice':'font','size-choice':'size'};
  if(preferences[id]){state.appearance[preferences[id]]=value;save();document.getElementById(id)?.focus();}
