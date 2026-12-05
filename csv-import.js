@@ -82,6 +82,16 @@ function parseRupeeCsv(text) {
  const transactionRows = [];
  const accountTypes = ['bank', 'cash', 'card', 'loan', 'wallet'];
  const categoryTypes = ['income', 'expense'];
+ const maxLabelLength = 2000;
+
+ function labelFromCell(cell) {
+  // A maximum-length label can have one additional spreadsheet escape prefix.
+  if (cell.length === maxLabelLength + 1 &&
+      /^'(?:[\s\u200B\uFEFF]*[=+\-@＝＋－＠]|[\t\r\n])/u.test(cell)) {
+   return cell.slice(1);
+  }
+  return cell;
+ }
 
  function paise(value, fail, label, maximum = 10000000000000) {
   const parts = /^(-?)(\d+)(?:\.(\d{1,2}))?$/.exec(value);
@@ -101,9 +111,10 @@ function parseRupeeCsv(text) {
   switch (row.record_type) {
    case 'metadata': break;
    case 'account': {
-    const {account_id: id, account_name: name, account_type: type} = row;
+    const {account_id: id, account_type: type} = row;
+    const name = labelFromCell(row.account_name);
     if (!/^A[1-9]\d{0,126}$/.test(id) || accounts.has(id)) fail('Account ID is invalid or repeated.');
-    if (!name.trim() || name.length > 61) fail('Account name is missing or too long.');
+    if (!name.trim() || name.length > maxLabelLength) fail('Account name is missing or too long.');
     if (!accountTypes.includes(type)) fail('Account type is unrecognised.');
     const opening = paise(row.opening_balance_inr, fail, 'Opening balance');
     if ((type === 'card' || type === 'loan') && opening > 0) {
@@ -114,9 +125,10 @@ function parseRupeeCsv(text) {
     break;
    }
    case 'category': {
-    const {category_id: id, category_name: name, category_type: type} = row;
+    const {category_id: id, category_type: type} = row;
+    const name = labelFromCell(row.category_name);
     if (!/^C[1-9]\d{0,126}$/.test(id) || categories.has(id)) fail('Category ID is invalid or repeated.');
-    if (!name.trim() || name.length > 41) fail('Category name is missing or too long.');
+    if (!name.trim() || name.length > maxLabelLength) fail('Category name is missing or too long.');
     if (!categoryTypes.includes(type)) fail('Category type is unrecognised.');
     categories.set(id, {id, name, type});
     break;
@@ -134,8 +146,9 @@ function parseRupeeCsv(text) {
   if (!accounts.has(account)) fail('Transaction references an unknown account.');
   const amount = paise(row.amount_inr, fail, 'Transaction amount');
   if (amount <= 0) fail('Transaction amount must be greater than zero.');
-  if (row.description.length > 81) fail('Transaction description is too long.');
-  const name = row.description.trim() ? row.description : labels[type];
+  const description = labelFromCell(row.description);
+  if (description.length > maxLabelLength) fail('Transaction description is too long.');
+  const name = description.trim() ? description : labels[type];
   const transaction = {id:'T' + (index + 1), name, type, account, amount, date};
   if (type === 'transfer') {
    const destination = row.destination_account_id;
