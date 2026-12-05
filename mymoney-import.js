@@ -1,13 +1,29 @@
 'use strict';
 
+const myMoneyMonths = [
+ 'january','february','march','april','may','june',
+ 'july','august','september','october','november','december'
+];
+
 function parseMyMoneyDate(value, dateOrder) {
- const parts = /^(\d{1,4})([-/.])(\d{1,2})\2(\d{1,4})(.*)$/u.exec(value);
- if (!parts) return null;
- const [, first, , second, third, suffix] = parts;
- const yearFirst = first.length === 4;
- const year = yearFirst ? first : third;
- const month = yearFirst || dateOrder === 'DMY' ? second : first;
- const day = yearFirst ? third : dateOrder === 'DMY' ? first : second;
+ const numeric = /^(\d{1,4})([-/.])(\d{1,2})\2(\d{1,4})(.*)$/u.exec(value);
+ let year, month, day, suffix;
+ if (numeric) {
+  const [, first, , second, third] = numeric;
+  const yearFirst = first.length === 4;
+  year = yearFirst ? first : third;
+  month = yearFirst || dateOrder === 'DMY' ? second : first;
+  day = yearFirst ? third : dateOrder === 'DMY' ? first : second;
+  suffix = numeric[5];
+ } else {
+  const written = /^([a-z]+)\.?\s+(\d{1,2}),?\s+(\d{4})(.*)$/iu.exec(value);
+  if (!written) return null;
+  const monthName = written[1].toLowerCase();
+  const monthIndex = myMoneyMonths.findIndex(name => name === monthName || name.slice(0, 3) === monthName);
+  if (monthIndex < 0) return null;
+  month = String(monthIndex + 1);
+  [, , day, year, suffix] = written;
+ }
  if (year.length !== 4 || year === '0000' || day.length > 2) return null;
  if (suffix) {
   const time = /^(?:T|[ ,]+)(\d{1,2}):[0-5]\d(?::[0-5]\d(?:\.\d+)?)?(?:\s*(am|pm))?(?:\s*(?:Z|[+-](?:[01]\d|2[0-3]):?[0-5]\d))?$/iu.exec(suffix);
@@ -41,16 +57,20 @@ function myMoneyTransferPair(account) {
 }
 
 function parseMyMoneyCsv(text, {dateOrder = 'DMY', transfers = {}} = {}) {
- const headers = ['time', 'type', 'amount', 'categories', 'account', 'notes'];
+ const headers = ['time', 'type', 'amount', 'category', 'account', 'notes'];
  const [firstRow, ...rows] = readRupeeCsvRows(text);
- const header = firstRow?.map(name => name.trim().toLowerCase()) || [];
+ const header = firstRow?.map(name => {
+  const normalized = name.trim().toLowerCase();
+  return normalized === 'categories' ? 'category' : normalized;
+ }) || [];
  if (new Set(header).size !== header.length || headers.some(name => !header.includes(name))) {
-  throw new Error('Choose a MyMoney CSV with the Time, Type, Amount, Categories, Account and Notes columns.');
+  throw new Error('Choose a MyMoney CSV with the Time, Type, Amount, Category, Account and Notes columns.');
  }
  if (!rows.length) throw new Error('The MyMoney CSV contains no transactions.');
  if (!['DMY', 'MDY'].includes(dateOrder)) throw new Error('Choose the date order for this file.');
 
  const labels = {income:'Income', expense:'Expense', transfer:'Transfer'};
+ const markedTypes = {'+':'income', '-':'expense', '*':'transfer'};
  const accounts = new Map();
  const categories = new Map();
  const pendingTransfers = [];
@@ -67,7 +87,10 @@ function parseMyMoneyCsv(text, {dateOrder = 'DMY', transfers = {}} = {}) {
   const fail = message => { throw new Error(`MyMoney CSV record ${rowNumber}: ${message}`); };
   if (cells.length !== header.length) fail('Expected the same number of fields as the header.');
   const row = Object.fromEntries(header.map((name, column) => [name, cells[column]]));
-  const type = row.type.trim().toLowerCase();
+  const rawType = row.type.trim().toLowerCase();
+  const marked = /^\(([+*-])\)\s*(income|expense|transfer)?$/u.exec(rawType);
+  const markedType = marked && markedTypes[marked[1]];
+  const type = markedType && (!marked[2] || marked[2] === markedType) ? markedType : rawType;
   if (!Object.hasOwn(labels,type)) fail('Use Income, Expense or Transfer for the transaction type.');
   const date = parseMyMoneyDate(row.time.trim(), dateOrder);
   if (!date) fail('Use a valid date with a four-digit year and check the selected date order.');
@@ -78,7 +101,7 @@ function parseMyMoneyCsv(text, {dateOrder = 'DMY', transfers = {}} = {}) {
   }
   const amount = Math.abs(signedAmount);
   const account = row.account.trim();
-  const category = row.categories.trim();
+  const category = row.category.trim();
   const notes = row.notes;
   if (notes.length > 2000 || category.length > 2000) fail('Notes and categories can contain up to 2,000 characters.');
   const name = notes.trim() ? notes : category || labels[type];
