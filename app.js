@@ -271,10 +271,10 @@ function readWorkspaceFile(file) {
 
 function openMyMoneyImport() {
  showFileDialog('Import MyMoney CSV',
-  `<p>Choose an export with the columns Time, Type, Amount, Categories, Account and Notes.</p>
+  `<p>Choose a MyMoney export with the columns Time, Type, Amount, Category, Account and Notes.</p>
    ${input('MyMoney CSV file','file','','type="file" accept=".csv,text/csv" required')}
-   ${select('Date order in file','dateOrder',[['DMY','Day / month / year'],['MDY','Month / day / year']],'DMY')}
-   <small>Dates beginning with a four-digit year are read automatically.</small>`,
+   ${select('Numeric date order','dateOrder',[['DMY','Day / month / year'],['MDY','Month / day / year']],'DMY')}
+   <small>Dates with a month name, such as Sep 30, 2025, and year-first dates are read automatically.</small>`,
   'Review file','Reading…',async data=>{
    const contents=await readWorkspaceFile(data.get('file'));
    const dateOrder=data.get('dateOrder');
@@ -322,7 +322,7 @@ function reviewWorkspaceImport(workspace,format) {
  const summary = [count(workspace.accounts,'account'),count(workspace.categories,'category','categories'),count(workspace.transactions,'transaction')].join(' · ');
  show(backup?'Restore this workspace?':myMoney?'Import this MyMoney ledger?':'Import this workspace?',
   `<p><strong>${summary}</strong>${workspace.sample?' · Sample data':''}</p>
-   ${myMoney?'<p>MyMoney’s CSV has no opening balances or account types. Imported accounts start with a zero opening balance. You can update these details in Accounts.</p>':''}
+   ${myMoney?'<p>Rupee creates the accounts listed in the CSV with ₹0 opening balances. You can edit their opening balances and account types in Accounts.</p>':''}
    <p>This replaces the accounts, categories and transactions in this browser${backup?' along with your appearance settings':''}. Download a backup first if you need to keep your current workspace.</p>`,()=>{
    try { localStorage.setItem(key,JSON.stringify(workspace)); }
    catch { return 'Could not save the workspace in browser storage. Check your available storage and try again.'; }
