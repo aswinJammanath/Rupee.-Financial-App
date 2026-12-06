@@ -31,8 +31,12 @@ Choose **Help & insights → Import CSV** and select an original file downloaded
 ### Import a MyMoney CSV
 
 1. Choose **Help & insights → Import MyMoney** and select an export with the headers `TIME,TYPE,AMOUNT,CATEGORY,ACCOUNT,NOTES`. Rupee recognises month-name timestamps such as `Sep 30, 2025 11:55 PM` and type labels such as `(-) Expense`, `(+) Income` and `(*) Transfer`. For numeric dates such as `30/09/2025`, select the date order that matches your export. Year-first dates are read automatically.
-2. If a transfer lists only one account, choose the source and destination when prompted. For transfers with both accounts in a field such as `Savings->Cash`, Rupee uses the arrow to determine the direction.
-3. Review the counts and confirm if you want to replace your ledger. The import treats amounts as INR, stores notes as transaction descriptions, and creates accounts with a zero opening balance. Update the account types and opening balances in **Accounts** using the balances before the first imported transaction.
+2. The importer now handles trailing spaces after closing quotes before delimiters or line breaks, multiline notes with embedded newlines, literal double-quote characters inside notes (e.g., `12.7" 3K Display`), and transfer arrows including ASCII `->`, `-`, and Unicode `→`, `←`. Accounts from both transaction lines and transfers are auto-created with zero opening balance.
+3. If a transfer lists only one account, choose the source and destination when prompted. For transfers with both accounts in a field such as `Savings->Cash`, Rupee uses the arrow to determine the direction.
+4. Review the counts and confirm if you want to replace your ledger. The import treats amounts as INR, stores notes as transaction descriptions, and creates accounts with a zero opening balance. Update the account types and opening balances in **Accounts** using the balances before the first imported transaction.
+
+#### Known Limitations
+- CSV files must be saved from their original export source; editing in spreadsheets can alter column values or formatting that Rupee expects.
 
 ### Download and restore an encrypted backup
 
