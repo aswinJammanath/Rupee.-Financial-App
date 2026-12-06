@@ -87,8 +87,20 @@ function readRupeeCsvRows(text) {
       finishRow();
     } else if (char === '"' && mode === 'start') {
       mode = 'quoted';
-    } else if (char === '"' || mode === 'closed') {
-      throw new Error('The CSV contains an incorrectly quoted field.');
+    } else if (char === '"') {
+      // Check for trailing whitespace after closing quote before delimiter or line break
+      let nextIndex = index + 1;
+      while (nextIndex < source.length && /\s/u.test(source[nextIndex])) {
+        nextIndex++;
+      }
+      const followingChar = source[nextIndex];
+      
+      // Allow closing quote followed by optional whitespace and then delimiter/line break/end
+      if (followingChar === ',' || followingChar === '\r' || followingChar === '\n' || nextIndex >= source.length) {
+        mode = 'closed';
+      } else {
+        throw new Error('The CSV contains an incorrectly quoted field.');
+      }
     } else {
       field += char;
       mode = 'plain';

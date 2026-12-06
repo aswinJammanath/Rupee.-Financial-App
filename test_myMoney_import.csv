@@ -1,5 +1,0 @@
-TIME,TYPE,AMOUNT,CATEGORY,ACCOUNT,NOTES
-30/11/2025,+ ,1500.00,Salary,Savings Account,
-01/12/2025,- ,500.00,Groceries,Cash Register,"Supermarket ABC"
-30/11/2025,*,2000.00,,Savings Account->Current Account,test transfer 1
-05/12/2025,- ,-150.50,Utility Bill,Savings Account,"Electricity Company - bill #12345"
