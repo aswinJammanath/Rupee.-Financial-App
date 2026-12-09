@@ -9,6 +9,7 @@ const {overview, drawChart, resetOverviewCategoryFilters} = (() => {
  const spendingColors = ['var(--accent)','#8b81ef','#4bbcaf','#f0ae63','#ed8caf','#a9b6d0'];
  const dayFormat = new Intl.DateTimeFormat('en-IN',{day:'numeric',month:'short',timeZone:'UTC'});
  const monthFormat = new Intl.DateTimeFormat('en-IN',{month:'short',year:'2-digit',timeZone:'UTC'});
+ const payoffFormat = new Intl.DateTimeFormat('en-IN',{month:'short',year:'numeric',timeZone:'UTC'});
  const compactNumber = new Intl.NumberFormat('en-IN',{notation:'compact',maximumFractionDigits:1});
  const formatDay = value => dayFormat.format(toDate(value));
  const formatMonth = value => monthFormat.format(toDate(value));
@@ -17,6 +18,9 @@ const {overview, drawChart, resetOverviewCategoryFilters} = (() => {
  let customRange;
  let categoryMenuOpen = false;
  let chartBuckets = [];
+ let drillCategory = null;
+ let showAllInline = false;
+ let customProjectionSavingsPaise = null;
  const excluded = new Set();
 
  function toDate(value) {
@@ -121,68 +125,104 @@ const {overview, drawChart, resetOverviewCategoryFilters} = (() => {
   return from===to ? displayDate(from) : displayDate(from)+' – '+displayDate(to);
  }
 
- function cashBuckets(entries,{from,to}) {
-  const days = (toDate(to)-toDate(from))/dayMs+1;
-  const monthly = days>63;
-  const startMonth = toDate(from);
-  const endMonth = toDate(to);
-  const months = (endMonth.getUTCFullYear()-startMonth.getUTCFullYear())*12+endMonth.getUTCMonth()-startMonth.getUTCMonth()+1;
-  const interval = monthly ? Math.ceil(months/12) : days>14 ? 7 : 1;
+ function formatPercent(value) {
+  return Number(value.toFixed(1)) + '%';
+ }
+
+ function allMonthBuckets(categoryIds) {
+  const included = state.transactions.filter(entry =>
+   entry.type !== 'transfer' && !excluded.has(categoryKey(entry, categoryIds))
+  );
+  if (!included.length) return [];
+
+  let minMonth = included[0].date.slice(0, 7);
+  let maxMonth = minMonth;
+  for (const entry of included) {
+   const month = entry.date.slice(0, 7);
+   if (month < minMonth) minMonth = month;
+   if (month > maxMonth) maxMonth = month;
+  }
+
   const buckets = [];
-  let start = from;
+  const byMonth = new Map();
+  let cursor = minMonth + '-01';
   while (true) {
-   let end;
-   if (monthly) {
-    const finalDay = shiftMonth(start,interval);
-    finalDay.setUTCDate(0);
-    end = dateString(finalDay);
-   } else {
-    end = shiftDate(start,interval-1);
-   }
-   end = end<to ? end : to;
-   const label = monthly ? formatMonth(start) : formatDay(start);
-   buckets.push({start,end,label,income:0,expense:0});
-   if (end===to) break;
-   start = shiftDate(end,1);
+   const month = cursor.slice(0, 7);
+   const nextMonthDate = shiftMonth(cursor, 1);
+   const monthEndDate = new Date(nextMonthDate.valueOf() - dayMs);
+   const bucket = {
+    month,
+    start: cursor,
+    end: dateString(monthEndDate),
+    label: formatMonth(cursor),
+    income: 0,
+    expense: 0
+   };
+   buckets.push(bucket);
+   byMonth.set(month, bucket);
+   if (month === maxMonth) break;
+   cursor = dateString(nextMonthDate);
   }
-  for (const entry of entries) {
-   if (entry.type==='transfer') continue;
-   const bucket = buckets.find(bucket=>entry.date>=bucket.start && entry.date<=bucket.end);
-   bucket[entry.type] += entry.amount;
+
+  for (const entry of included) {
+   const bucket = byMonth.get(entry.date.slice(0, 7));
+   if (bucket) bucket[entry.type] += entry.amount;
   }
-  return {
-   buckets,
-   description:monthly ? (interval===1?'Monthly totals':'Grouped by '+interval+' months') : interval===7?'Weekly totals':'Daily totals'
-  };
+
+  return buckets;
+ }
+
+ function pastAnalytics(buckets) {
+  const active = buckets.filter(bucket => bucket.income > 0 || bucket.expense > 0);
+  const count = active.length;
+  const totalIncome = active.reduce((acc, bucket) => acc + bucket.income, 0);
+  const totalExpense = active.reduce((acc, bucket) => acc + bucket.expense, 0);
+  const avgIncome = count ? Math.round(totalIncome / count) : 0;
+  const avgExpense = count ? Math.round(totalExpense / count) : 0;
+  const avgSavings = avgIncome - avgExpense;
+  const savingsRate = totalIncome > 0 ? ((totalIncome - totalExpense) / totalIncome) * 100 : 0;
+  const spanLabel = buckets.length
+   ? (buckets.length === 1 ? buckets[0].label : `${buckets[0].label} – ${buckets[buckets.length - 1].label} (${buckets.length} months)`)
+   : 'No recorded months';
+  return { count, avgIncome, avgExpense, avgSavings, savingsRate, spanLabel };
  }
 
  function chartMarkup(buckets) {
   if (!buckets.some(bucket=>bucket.income || bucket.expense)) {
-   return '<div class="chart chart-empty">No income or expenses in this view.</div>';
+   return '<div class="chart chart-empty">No income or expenses recorded yet.</div>';
   }
   const label = buckets.map(({start,end,income,expense})=>
    rangeLabel({from:start,to:end})+' income '+money(income)+', expenses '+money(expense)
   ).join('. ');
-  return `<canvas class="chart" id="overview-cash-chart" role="img" aria-label="${escape(label)}"></canvas>`;
+  return `<div class="chart-scroll" id="overview-cash-scroll"><canvas class="chart" id="overview-cash-chart" role="img" aria-label="${escape(label)}"></canvas></div>`;
  }
 
  function drawChart() {
   const canvas = document.querySelector('#overview-cash-chart');
-  if (!canvas) return;
-  const {width,height} = canvas.getBoundingClientRect();
+  if (!canvas || !chartBuckets.length) return;
+  const scrollEl = document.querySelector('#overview-cash-scroll');
+  const rect = canvas.getBoundingClientRect();
+  const containerWidth = scrollEl?.clientWidth || rect.width || 600;
+  const height = rect.height || 210;
   const ratio = window.devicePixelRatio || 1;
-  canvas.width = width*ratio;
-  canvas.height = height*ratio;
-  const ctx = canvas.getContext('2d');
-  ctx.scale(ratio,ratio);
   const max = Math.max(...chartBuckets.map(bucket=>Math.max(bucket.income,bucket.expense)));
   const idealStep = Math.max(1,max/4);
   const magnitude = 10**Math.floor(Math.log10(idealStep));
   const step = ([1,2,5,10].find(value=>value>=idealStep/magnitude))*magnitude;
   const axisLabel = value => value>=100000 ? '₹'+compactNumber.format(value/100) : money(value);
   const font = getComputedStyle(document.documentElement).getPropertyValue('--font');
+
+  const ctx = canvas.getContext('2d');
   ctx.font = '11px '+font;
   const left = Math.ceil(ctx.measureText(axisLabel(4*step)).width)+12;
+  const minSlotWidth = 68;
+  const width = Math.max(containerWidth, left + chartBuckets.length * minSlotWidth);
+  canvas.style.width = width + 'px';
+  canvas.width = width * ratio;
+  canvas.height = height * ratio;
+  ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
+  ctx.font = '11px '+font;
+
   const right = width-4;
   const top = 12;
   const bottom = height-25;
@@ -201,7 +241,6 @@ const {overview, drawChart, resetOverviewCategoryFilters} = (() => {
    ctx.textAlign='right';
    ctx.fillText(axisLabel(tick*step),left-8,y);
   }
-  const stride = Math.max(1,Math.ceil(52/spacing));
   for (const [index,bucket] of chartBuckets.entries()) {
    const center = left+spacing*(index+.5);
    const gap = Math.min(2,spacing*.1);
@@ -218,31 +257,59 @@ const {overview, drawChart, resetOverviewCategoryFilters} = (() => {
     ctx.roundRect(x,bottom-barHeight,bar,barHeight,[4,4,0,0]);
     ctx.fill();
    }
-   if (index%stride===0) {
-    ctx.textAlign='center';
-    ctx.fillStyle='#687189';
-    ctx.fillText(bucket.label,center,bottom+15,2*Math.min(center,right-center));
-   }
+   ctx.textAlign='center';
+   ctx.fillStyle='#687189';
+   ctx.fillText(bucket.label,center,bottom+15,Math.max(40,spacing-6));
+  }
+  if (scrollEl && width > containerWidth) {
+   scrollEl.scrollLeft = scrollEl.scrollWidth;
   }
  }
 
- function spendingChart(entries,total) {
+ function breakdownChart(entries, type, total, categoryIds) {
   const byCategory = new Map();
-  entries.filter(entry=>entry.type==='expense').forEach(entry=>byCategory.set(entry.category,(byCategory.get(entry.category)||0)+entry.amount));
-  let groups = [...byCategory].sort((a,b)=>b[1]-a[1]);
-  if (groups.length>6) groups=[...groups.slice(0,5),[null,groups.slice(5).reduce((sum,group)=>sum+group[1],0)]];
+  for (const entry of entries) {
+   if (entry.type !== type) continue;
+   const id = categoryIds.has(entry.category) ? entry.category : 'uncategorised';
+   byCategory.set(id, (byCategory.get(id) || 0) + entry.amount);
+  }
+  let groups = [...byCategory].sort((a,b)=>b[1]-a[1]).map(([id,amount])=>({
+   key: id,
+   ids: [id],
+   label: id === 'uncategorised' ? 'Uncategorised' : categoryName(id),
+   amount
+  }));
+  if (groups.length > 6) {
+   const rest = groups.slice(5);
+   groups = [
+    ...groups.slice(0,5),
+    {
+     key: '__other__',
+     ids: rest.flatMap(item => item.ids),
+     label: 'Other',
+     amount: rest.reduce((acc, item) => acc + item.amount, 0)
+    }
+   ];
+  }
   let start = 0;
-  const stops = groups.map(([,amount],index)=>{
-   const next = start+amount/total*100;
+  const stops = groups.map(({amount}, index) => {
+   const next = start + (total > 0 ? (amount / total) * 100 : 0);
    const stop = `${spendingColors[index]} ${start}% ${next}%`;
    start = next;
    return stop;
   });
-  return `<div class="spending"><div class="donut" style="background:${total?'conic-gradient('+stops.join(',')+')':'#eef0f6'}"><div class="donut-center"><strong>${money(total)}</strong><small>Total spent</small></div></div><div class="category-legend">${groups.map(([id,amount],index)=>`<div class="category-line"><span><i class="dot" style="background:${spendingColors[index]}"></i>${escape(id===null?'Other':categoryName(id))}</span><strong>${Math.round(amount/total*100)}%</strong></div>`).join('') || '<small>No expenses in this view.</small>'}</div></div>`;
- }
+  const centerLabel = type === 'expense' ? 'Total spent' : 'Total income';
+  const emptyText = type === 'expense' ? 'No expenses in this period.' : 'No income in this period.';
+  const legend = groups.map(({key, ids, label, amount}, index) => {
+   const active = drillCategory?.type === type && drillCategory?.key === key;
+   const pct = total > 0 ? Math.round((amount / total) * 100) : 0;
+   return `<button type="button" class="category-line category-btn" data-overview-drill-type="${type}" data-overview-drill-key="${escape(key)}" data-overview-drill-ids="${escape(ids.join(','))}" data-overview-drill-label="${escape(label)}" aria-pressed="${active}">
+    <span><i class="dot" style="background:${spendingColors[index]}"></i>${escape(label)}</span>
+    <span class="category-line-values"><strong>${money(amount)}</strong><small>${pct}%</small></span>
+   </button>`;
+  }).join('') || `<small>${emptyText}</small>`;
 
- function formatPercent(value) {
-  return Number(value.toFixed(1)) + '%';
+  return `<div class="spending"><div class="donut" style="background:${total?'conic-gradient('+stops.join(',')+')':'#eef0f6'}"><div class="donut-center"><strong>${money(total)}</strong><small>${centerLabel}</small></div></div><div class="category-legend">${legend}</div></div>`;
  }
 
  function creditCardChart(card) {
@@ -269,7 +336,100 @@ const {overview, drawChart, resetOverviewCategoryFilters} = (() => {
 
  function creditCardsSection(cards) {
   if (!cards.length) return '';
-  return `<section aria-label="Credit card utilization" style="margin-bottom:17px"><div class="manage-grid">${cards.map(creditCardChart).join('')}</div></section>`;
+  return `<div style="margin-bottom:15px"><div class="manage-grid">${cards.map(creditCardChart).join('')}</div></div>`;
+ }
+
+ function inlineTransactionsSection(entries, range, categoryIds) {
+  const drilled = drillCategory
+   ? entries.filter(entry => {
+      if (entry.type !== drillCategory.type) return false;
+      const id = categoryIds.has(entry.category) ? entry.category : 'uncategorised';
+      return drillCategory.ids.includes(id);
+     })
+   : entries;
+  const ordered = latest(drilled);
+  const expanded = Boolean(drillCategory) || showAllInline;
+  const visible = expanded ? ordered : ordered.slice(0, 5);
+  const countText = `${ordered.length} ${ordered.length === 1 ? 'transaction' : 'transactions'}`;
+  const title = drillCategory
+   ? `${escape(drillCategory.label)} transactions`
+   : (showAllInline ? 'All transactions in period' : 'Recent transactions');
+  const action = drillCategory
+   ? `<button type="button" class="text-button" data-overview-clear-drill>Show all categories</button>`
+   : (ordered.length > 5
+      ? `<button type="button" class="text-button" data-overview-toggle-all>${showAllInline ? 'Show recent (5)' : `View all (${ordered.length})`} ${icon('chevron')}</button>`
+      : '');
+  const drillTotal = drilled.reduce((acc, entry) => acc + entry.amount, 0);
+  const filterBar = drillCategory
+   ? `<div class="inline-filter-bar"><span class="inline-filter-pill">${drillCategory.type === 'income' ? 'Income' : 'Expense'}: ${escape(drillCategory.label)} · ${money(drillTotal)}</span><button type="button" class="text-button" data-overview-clear-drill>Clear filter</button></div>`
+   : '';
+  return `<section class="panel" id="overview-inline-transactions">
+   <div class="panel-head"><div><h2>${title}</h2><p>${rangeLabel(range)} · ${countText}</p></div>${action}</div>
+   ${filterBar}
+   ${table(visible)}
+  </section>`;
+ }
+
+ function projectionCardsMarkup(netWorth, totalOwed, monthlySavingsPaise) {
+  const horizons = [3, 6, 12];
+  const cards = horizons.map(months => {
+   const projected = netWorth + months * monthlySavingsPaise;
+   const delta = months * monthlySavingsPaise;
+   const deltaLabel = `${delta >= 0 ? '+' : '−'}${money(Math.abs(delta))} vs today`;
+   return `<article class="projection-card">
+    <small>In ${months} months</small>
+    <div class="big-number">${money(projected)}</div>
+    <small>${deltaLabel}</small>
+   </article>`;
+  }).join('');
+
+  let payoffCard = '';
+  if (totalOwed > 0) {
+   if (monthlySavingsPaise > 0) {
+    const months = Math.ceil(totalOwed / monthlySavingsPaise);
+    const payoffDate = shiftMonth(indiaDate(), months);
+    const payoffLabel = payoffFormat.format(payoffDate);
+    payoffCard = `<article class="projection-card">
+     <small>Debt-free estimate</small>
+     <div class="big-number">~${months} ${months === 1 ? 'mo' : 'mos'}</div>
+     <small>Est. ${payoffLabel} · Paying ${money(totalOwed)} at ${money(monthlySavingsPaise)}/mo</small>
+    </article>`;
+   } else {
+    payoffCard = `<article class="projection-card">
+     <small>Debt-free estimate</small>
+     <div class="big-number">—</div>
+     <small>Set positive monthly savings to estimate payoff for ${money(totalOwed)} owed</small>
+    </article>`;
+   }
+  } else {
+   payoffCard = `<article class="projection-card">
+    <small>Debt status</small>
+    <div class="big-number">Debt-free</div>
+    <small>₹0 total owed across cards and loans</small>
+   </article>`;
+  }
+
+  return cards + payoffCard;
+ }
+
+ function futureProjectionSection(netWorth, totalOwed, avgSavings) {
+  const activeSavings = customProjectionSavingsPaise !== null ? customProjectionSavingsPaise : avgSavings;
+  const rupeesValue = Math.round(activeSavings / 100);
+  const sliderBound = Math.max(50000, Math.abs(Math.round(avgSavings / 100)) * 2, Math.abs(rupeesValue) * 2);
+  const clampedSlider = Math.max(-sliderBound, Math.min(sliderBound, rupeesValue));
+  return `<section class="overview-stage" aria-label="Future projection">
+   <div class="stage-head"><div><span class="stage-eyebrow">FUTURE</span><h2>Net worth &amp; payoff projection</h2><p>Interactive estimate using your monthly net savings</p></div></div>
+   <section class="panel" id="overview-future">
+    <div class="projection-controls">
+     <div class="projection-input-group">
+      <label>Monthly net savings (₹)<input type="number" id="projection-monthly-savings" step="100" value="${rupeesValue}"></label>
+      <label>Adjust<input type="range" id="projection-savings-slider" min="${-sliderBound}" max="${sliderBound}" step="500" value="${clampedSlider}" aria-label="Adjust monthly net savings"></label>
+     </div>
+     <button type="button" class="text-button" data-overview-reset-projection>Use historical avg (${money(avgSavings)})</button>
+    </div>
+    <div class="projection-grid" id="overview-projection-values" data-net-worth="${netWorth}" data-total-owed="${totalOwed}">${projectionCardsMarkup(netWorth, totalOwed, activeSavings)}</div>
+   </section>
+  </section>`;
  }
 
  function results(range) {
@@ -282,22 +442,42 @@ const {overview, drawChart, resetOverviewCategoryFilters} = (() => {
    ? `Cards ${money(cardOwed)} · Loans ${money(loanOwed)}`
    : cardOwed ? 'Credit card amount used' : 'Current across all accounts';
   const income = sum(entries,'income'), spending = sum(entries,'expense');
-  const flow = cashBuckets(entries,range);
-  chartBuckets = flow.buckets;
-  return `<section class="stats" aria-label="Financial summary">
-   ${stat('Net worth',netWorth,'Owned assets minus amount owed','wallet')}
-   ${stat('Income',income,'Selected dates and categories','down','mint')}
-   ${stat('Expenses',spending,'Selected dates and categories','up','rose')}
-   ${stat('Total owed',totalOwed,owedSub,'card','amber')}
-   </section><div class="analytics"><section class="panel"><div class="panel-head"><div><h2>Cash flow</h2><p>${flow.description} for your selection</p></div><div class="legend"><span><i class="dot" style="background:var(--accent)"></i>Income</span><span><i class="dot" style="background:${expenseColor}"></i>Expenses</span></div></div>${chartMarkup(flow.buckets)}</section>
-   <section class="panel"><div class="panel-head"><div><h2>Spending breakdown</h2><p>Expenses by category</p></div></div>${spendingChart(entries,spending)}</section></div>
+
+  const allMonths = allMonthBuckets(categoryIds);
+  const past = pastAnalytics(allMonths);
+  chartBuckets = allMonths;
+
+  return `<section class="overview-stage" aria-label="Past performance">
+   <div class="stage-head"><div><span class="stage-eyebrow">PAST</span><h2>Historical cash flow &amp; savings</h2><p>${past.spanLabel}</p></div></div>
+   <div class="overview-past-stats">
+    <div class="overview-past-stat"><small>Avg monthly income</small><strong>${money(past.avgIncome)}</strong></div>
+    <div class="overview-past-stat"><small>Avg monthly expenses</small><strong>${money(past.avgExpense)}</strong></div>
+    <div class="overview-past-stat"><small>Avg monthly net savings</small><strong class="${past.avgSavings >= 0 ? 'income' : 'expense'}">${money(past.avgSavings)}</strong></div>
+    <div class="overview-past-stat"><small>Avg savings rate</small><strong>${formatPercent(past.savingsRate)}</strong></div>
+   </div>
+   <section class="panel"><div class="panel-head"><div><h2>All-month cash flow</h2><p>Monthly totals across your full history · scroll horizontally</p></div><div class="legend"><span><i class="dot" style="background:var(--accent)"></i>Income</span><span><i class="dot" style="background:${expenseColor}"></i>Expenses</span></div></div>${chartMarkup(allMonths)}</section>
+  </section>
+  <section class="overview-stage" aria-label="Present snapshot">
+   <div class="stage-head"><div><span class="stage-eyebrow">PRESENT</span><h2>Balances, credit &amp; active period</h2><p>${rangeLabel(range)}</p></div></div>
+   <section class="stats" aria-label="Financial summary">
+    ${stat('Net worth',netWorth,'Owned assets minus amount owed','wallet')}
+    ${stat('Total owed',totalOwed,owedSub,'card','amber')}
+    ${stat('Period income',income,'Selected dates and categories','down','mint')}
+    ${stat('Period expenses',spending,'Selected dates and categories','up','rose')}
+   </section>
    ${creditCardsSection(cards)}
-   <section class="panel"><div class="panel-head"><div><h2>Recent transactions</h2><p>Activity for your selection</p></div><a class="text-button" href="#transactions">View all ${icon('chevron')}</a></div>${table(latest(entries).slice(0,5))}</section>`;
+   <div class="manage-grid" style="margin-bottom:15px">
+    <section class="panel"><div class="panel-head"><div><h2>Expense breakdown</h2><p>Click a category to view transactions inline</p></div></div>${breakdownChart(entries,'expense',spending,categoryIds)}</section>
+    <section class="panel"><div class="panel-head"><div><h2>Income breakdown</h2><p>Click a category to view transactions inline</p></div></div>${breakdownChart(entries,'income',income,categoryIds)}</section>
+   </div>
+   ${inlineTransactionsSection(entries, range, categoryIds)}
+  </section>
+  ${futureProjectionSection(netWorth, totalOwed, past.avgSavings)}`;
  }
 
  function overview() {
   const range = dateRange();
-  return heading('Your money at a glance','A simple view of what you have, earn and spend.')
+  return heading('Your money at a glance','Past trends, present balances and future projections.')
    +(state.sample?`<div class="sample"><span>${icon('info')}You’re viewing sample data. Start fresh when you’re ready to add your own.</span><button class="text-button" data-action="clear-demo">Start fresh ${icon('chevron')}</button></div>`:'')
    +`<section class="overview-filters panel" aria-label="Overview filters">
     <div class="overview-period" role="group" aria-label="Date range">
@@ -317,6 +497,15 @@ const {overview, drawChart, resetOverviewCategoryFilters} = (() => {
   drawChart();
  }
 
+ function updateProjectionPreview() {
+  const container = document.querySelector('#overview-projection-values');
+  if (!container) return;
+  const netWorth = Number(container.dataset.netWorth) || 0;
+  const totalOwed = Number(container.dataset.totalOwed) || 0;
+  const activeSavings = customProjectionSavingsPaise !== null ? customProjectionSavingsPaise : 0;
+  container.innerHTML = projectionCardsMarkup(netWorth, totalOwed, activeSavings);
+ }
+
  document.addEventListener('click',event=>{
   const period = event.target.closest('[data-overview-period]');
   if (period) {
@@ -328,6 +517,41 @@ const {overview, drawChart, resetOverviewCategoryFilters} = (() => {
    document.querySelector(`[data-overview-period="${id}"]`)?.focus();
    return;
   }
+
+  const drillBtn = event.target.closest('[data-overview-drill-key]');
+  if (drillBtn) {
+   const type = drillBtn.dataset.overviewDrillType;
+   const key = drillBtn.dataset.overviewDrillKey;
+   const ids = drillBtn.dataset.overviewDrillIds ? drillBtn.dataset.overviewDrillIds.split(',') : [key];
+   const label = drillBtn.dataset.overviewDrillLabel;
+   if (drillCategory && drillCategory.type === type && drillCategory.key === key) {
+    drillCategory = null;
+   } else {
+    drillCategory = { type, key, ids, label };
+   }
+   refreshResults();
+   document.querySelector('#overview-inline-transactions')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+   return;
+  }
+
+  if (event.target.closest('[data-overview-clear-drill]')) {
+   drillCategory = null;
+   refreshResults();
+   return;
+  }
+
+  if (event.target.closest('[data-overview-toggle-all]')) {
+   showAllInline = !showAllInline;
+   refreshResults();
+   return;
+  }
+
+  if (event.target.closest('[data-overview-reset-projection]')) {
+   customProjectionSavingsPaise = null;
+   refreshResults();
+   return;
+  }
+
   const action = event.target.closest('[data-overview-categories]');
   if (!action) return;
   const checked = action.dataset.overviewCategories==='all';
@@ -348,6 +572,28 @@ const {overview, drawChart, resetOverviewCategoryFilters} = (() => {
    if (field.checked) excluded.delete(field.value);
    else excluded.add(field.value);
    refreshResults();
+  }
+ });
+
+ document.addEventListener('input',event=>{
+  const field = event.target;
+  if (field.id === 'projection-monthly-savings') {
+   const value = Number(field.value);
+   if (!Number.isFinite(value)) return;
+   customProjectionSavingsPaise = Math.round(value * 100);
+   const slider = document.querySelector('#projection-savings-slider');
+   if (slider) {
+    const min = Number(slider.min), max = Number(slider.max);
+    slider.value = String(Math.max(min, Math.min(max, Math.round(value))));
+   }
+   updateProjectionPreview();
+  } else if (field.id === 'projection-savings-slider') {
+   const value = Number(field.value);
+   if (!Number.isFinite(value)) return;
+   customProjectionSavingsPaise = Math.round(value * 100);
+   const numInput = document.querySelector('#projection-monthly-savings');
+   if (numInput) numInput.value = String(Math.round(value));
+   updateProjectionPreview();
   }
  });
 
@@ -375,6 +621,9 @@ const {overview, drawChart, resetOverviewCategoryFilters} = (() => {
  function resetOverviewCategoryFilters() {
   excluded.clear();
   categoryMenuOpen=false;
+  drillCategory=null;
+  showAllInline=false;
+  customProjectionSavingsPaise=null;
  }
 
  return {overview,drawChart,resetOverviewCategoryFilters};
