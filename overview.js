@@ -241,24 +241,57 @@ const {overview, drawChart, resetOverviewCategoryFilters} = (() => {
   return `<div class="spending"><div class="donut" style="background:${total?'conic-gradient('+stops.join(',')+')':'#eef0f6'}"><div class="donut-center"><strong>${money(total)}</strong><small>Total spent</small></div></div><div class="category-legend">${groups.map(([id,amount],index)=>`<div class="category-line"><span><i class="dot" style="background:${spendingColors[index]}"></i>${escape(id===null?'Other':categoryName(id))}</span><strong>${Math.round(amount/total*100)}%</strong></div>`).join('') || '<small>No expenses in this view.</small>'}</div></div>`;
  }
 
+ function formatPercent(value) {
+  return Number(value.toFixed(1)) + '%';
+ }
+
+ function creditCardChart(card) {
+  const {account, limit, used, available, utilization} = card;
+  const ringUsed = Math.min(100, Math.max(0, utilization));
+  const usedColor = '#ed8caf';
+  const availableColor = '#4bbcaf';
+  const background = limit > 0
+   ? `conic-gradient(${usedColor} 0% ${ringUsed}%, ${availableColor} ${ringUsed}% 100%)`
+   : (used > 0 ? usedColor : '#eef0f6');
+  const utilText = limit > 0 ? formatPercent(utilization) : (used > 0 ? '100%' : '0%');
+  return `<article class="panel">
+   <div class="panel-head"><div><h2>${escape(account.name)}</h2><p>${limit > 0 ? `Credit limit ${money(limit)}` : 'No credit limit set'}</p></div></div>
+   <div class="spending">
+    <div class="donut" role="img" aria-label="${escape(`${account.name}: ${utilText} utilized, ${money(used)} used, ${money(available)} available`)}" style="background:${background}"><div class="donut-center"><strong>${utilText}</strong><small>Utilized</small></div></div>
+    <div class="category-legend">
+     <div class="category-line"><span><i class="dot" style="background:${usedColor}"></i>Amount used</span><strong>${money(used)}</strong></div>
+     <div class="category-line"><span><i class="dot" style="background:${availableColor}"></i>Available credit</span><strong>${money(available)}</strong></div>
+     <div class="category-line"><span>Credit limit</span><strong>${limit > 0 ? money(limit) : 'Not set'}</strong></div>
+    </div>
+   </div>
+  </article>`;
+ }
+
+ function creditCardsSection(cards) {
+  if (!cards.length) return '';
+  return `<section aria-label="Credit card utilization" style="margin-bottom:17px"><div class="manage-grid">${cards.map(creditCardChart).join('')}</div></section>`;
+ }
+
  function results(range) {
   const categoryIds = new Set(state.categories.map(category=>category.id));
   const entries = state.transactions.filter(entry=>
    entry.date>=range.from && entry.date<=range.to && !excluded.has(categoryKey(entry,categoryIds))
   );
-  const amounts = Object.values(balances());
-  const net = amounts.reduce((total,value)=>total+value,0);
-  const debt = -amounts.reduce((total,value)=>total+Math.min(0,value),0) || 0;
+  const {netWorth, totalOwed, cardOwed, loanOwed, cards} = accountSummary();
+  const owedSub = cardOwed && loanOwed
+   ? `Cards ${money(cardOwed)} · Loans ${money(loanOwed)}`
+   : cardOwed ? 'Credit card amount used' : 'Current across all accounts';
   const income = sum(entries,'income'), spending = sum(entries,'expense');
   const flow = cashBuckets(entries,range);
   chartBuckets = flow.buckets;
   return `<section class="stats" aria-label="Financial summary">
-   ${stat('Net worth',net,'Current across all accounts','wallet')}
+   ${stat('Net worth',netWorth,'Owned assets minus amount owed','wallet')}
    ${stat('Income',income,'Selected dates and categories','down','mint')}
    ${stat('Expenses',spending,'Selected dates and categories','up','rose')}
-   ${stat('Total owed',debt,'Current across all accounts','card','amber')}
+   ${stat('Total owed',totalOwed,owedSub,'card','amber')}
    </section><div class="analytics"><section class="panel"><div class="panel-head"><div><h2>Cash flow</h2><p>${flow.description} for your selection</p></div><div class="legend"><span><i class="dot" style="background:var(--accent)"></i>Income</span><span><i class="dot" style="background:${expenseColor}"></i>Expenses</span></div></div>${chartMarkup(flow.buckets)}</section>
    <section class="panel"><div class="panel-head"><div><h2>Spending breakdown</h2><p>Expenses by category</p></div></div>${spendingChart(entries,spending)}</section></div>
+   ${creditCardsSection(cards)}
    <section class="panel"><div class="panel-head"><div><h2>Recent transactions</h2><p>Activity for your selection</p></div><a class="text-button" href="#transactions">View all ${icon('chevron')}</a></div>${table(latest(entries).slice(0,5))}</section>`;
  }
 

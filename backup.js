@@ -63,10 +63,15 @@ const {createRupeeBackup, restoreRupeeBackup} = (() => {
   const accounts = workspace.accounts.map(account => {
    assert(isRecord(account) && isId(account.id) && isLabel(account.name) && accountTypes.has(account.type) &&
     isPaise(account.opening) && !accountIds.has(account.id), 'An account is invalid or duplicated.');
-   const {id, name, type, opening} = account;
+   const {id, name, type, opening, limit} = account;
    assert((type !== 'card' && type !== 'loan') || opening <= 0, 'A debt account has an invalid opening balance.');
    accountIds.add(id);
-   return {id,name,type,opening};
+   const entry = {id,name,type,opening};
+   if (type === 'card' && limit !== undefined) {
+    assert(isPaise(limit) && limit >= 0, 'A credit card has an invalid credit limit.');
+    entry.limit = limit;
+   }
+   return entry;
   });
 
   const categoryById = new Map();
