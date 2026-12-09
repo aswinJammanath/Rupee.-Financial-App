@@ -7,6 +7,8 @@ const paths = {
 const icon = name => `<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${paths[name]}"/></svg>`;
 const escape = value => String(value ?? '').replace(/[&<>"']/g, char => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[char]);
 const money = paise => new Intl.NumberFormat('en-IN', {style:'currency',currency:'INR', minimumFractionDigits:paise % 100 ? 2 : 0, maximumFractionDigits:2}).format(paise / 100);
+const wholeMoneyFormat = new Intl.NumberFormat('en-IN', {style:'currency',currency:'INR', maximumFractionDigits:0});
+const countFormat = new Intl.NumberFormat('en-IN');
 const indiaDate = () => new Intl.DateTimeFormat('sv-SE',{timeZone:'Asia/Kolkata',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());
 const monthAt = (month, offset) => {
  const [year, index] = month.split('-').map(Number);
@@ -14,6 +16,7 @@ const monthAt = (month, offset) => {
  return date.toISOString().slice(0,7);
 };
 const displayDate = value => new Intl.DateTimeFormat('en-IN',{day:'numeric',month:'short',year:'numeric',timeZone:'UTC'}).format(new Date(value));
+const displayDateTime = (date, time) => time ? `${displayDate(date)}, ${escape(time)}` : displayDate(date);
 const types = {bank:'Bank account', cash:'Cash', card:'Credit card', loan:'Loan', wallet:'Wallet'};
 const categories = [
  ['salary','Salary','income'],['freelance','Freelance','income'],['interest','Interest','income'],
@@ -25,7 +28,7 @@ function initial(sample) {
  const accounts = sample ? [
   {id:'hdfc',name:'HDFC Savings',type:'bank',opening:13240000},
   {id:'sbi',name:'SBI Savings',type:'bank',opening:4450000},
-  {id:'axis',name:'Axis Credit Card',type:'card',opening:-1030000},
+  {id:'axis',name:'Axis Credit Card',type:'card',opening:-1030000,limit:5000000},
   {id:'loan',name:'Personal Loan',type:'loan',opening:-6850000}
  ] : [];
  const transactions = [];
@@ -57,7 +60,7 @@ const key = 'rupee-finance-v1';
 let state;
 try { state = JSON.parse(localStorage.getItem(key)) || initial(true); } catch { state = initial(true); }
 let query = '', typeFilter = '';
-let toastTimer;
+let toastTimer, searchTimer;
 const content = document.querySelector('#content');
 const dialog = document.querySelector('#dialog');
 const dialogContent = document.querySelector('#dialog-content');
@@ -88,9 +91,43 @@ function balances(today = indiaDate()) {
  }
  return values;
 }
+function creditCardMetrics(account, balance) {
+ const limit = Math.max(0, Number(account.limit) || 0);
+ const used = Math.max(0, -balance);
+ const available = Math.max(0, limit - used);
+ const utilization = limit > 0 ? (used / limit) * 100 : (used > 0 ? 100 : 0);
+ return {limit, used, available, utilization};
+}
+function accountSummary(today = indiaDate()) {
+ const values = balances(today);
+ let assets = 0, cardOwed = 0, loanOwed = 0;
+ const cards = [];
+ for (const account of state.accounts) {
+  const balance = values[account.id] ?? 0;
+  if (account.type === 'card') {
+   const metrics = creditCardMetrics(account, balance);
+   cardOwed += metrics.used;
+   cards.push({account, balance, ...metrics});
+  } else if (account.type === 'loan') {
+   loanOwed += Math.max(0, -balance);
+  } else {
+   assets += balance;
+  }
+ }
+ const totalOwed = cardOwed + loanOwed;
+ const netWorth = assets - totalOwed;
+ return {values, assets, cardOwed, loanOwed, totalOwed, netWorth, cards};
+}
 const periodEntries = month => state.transactions.filter(entry=>entry.date.startsWith(month));
 const sum = (entries,type) => entries.reduce((total,entry)=>total+(entry.type===type ? entry.amount : 0),0);
-const latest = entries => [...entries].reverse().sort((a,b)=>b.date.localeCompare(a.date));
+function timeMinutes(time) {
+ const match = /^(1[0-2]|[1-9]):([0-5]\d)\s(AM|PM)$/i.exec(time || '');
+ if (!match) return -1;
+ let hour = Number(match[1]) % 12;
+ if (match[3].toUpperCase() === 'PM') hour += 12;
+ return hour * 60 + Number(match[2]);
+}
+const latest = entries => [...entries].reverse().sort((a,b)=>b.date.localeCompare(a.date) || timeMinutes(b.time) - timeMinutes(a.time));
 const button = (action, label, symbol, extra='') => `<button class="button ${extra}" data-action="${action}">${symbol ? icon(symbol) : ''}${label}</button>`;
 const heading = (title, text, action='') => `<div class="page-head"><div><h1>${title}</h1><p>${text}</p></div>${action}</div>`;
 const stat = (label, amount, sub, symbol, tone='') => `<article class="card"><div class="stat-top"><span class="badge-icon ${tone}">${icon(symbol)}</span>${label}</div><div class="big-number">${money(amount)}</div><small>${sub}</small></article>`;
@@ -100,7 +137,7 @@ function table(entries, editable=false) {
  return `<div class="table-scroll"><table><thead><tr><th scope="col">Description</th><th scope="col">Category</th><th scope="col">Account</th><th scope="col">Date</th><th scope="col" class="money">Amount</th>${editable?'<th scope="col">Edit</th>':''}</tr></thead><tbody>${entries.map(entry=>{
  const [symbol,tone,sign]={income:['down','mint','+'],expense:['up','rose','−'],transfer:['swap','blue','']}[entry.type];
  const accounts=escape(accountName(entry.account))+(entry.type==='transfer'?' → '+escape(accountName(entry.destination)):'');
- return `<tr><td><div class="transaction-title"><span class="badge-icon ${tone}">${icon(symbol)}</span><span class="entry-description" title="${escape(entry.name)}">${escape(entry.name)}</span></div></td><td><span class="pill">${entry.type==='transfer'?'Transfer':escape(categoryName(entry.category))}</span></td><td>${accounts}</td><td>${displayDate(entry.date)}</td><td class="money ${entry.type}">${sign}${money(entry.amount)}</td>${editable?`<td><button class="icon-btn" data-action="edit-entry" data-id="${entry.id}" aria-label="Edit ${escape(entry.name)}">${icon('edit')}</button></td>`:''}</tr>`;
+ return `<tr><td><div class="transaction-title"><span class="badge-icon ${tone}">${icon(symbol)}</span><span class="entry-description" title="${escape(entry.name)}">${escape(entry.name)}</span></div></td><td><span class="pill">${entry.type==='transfer'?'Transfer':escape(categoryName(entry.category))}</span></td><td>${accounts}</td><td>${displayDateTime(entry.date, entry.time)}</td><td class="money ${entry.type}">${sign}${money(entry.amount)}</td>${editable?`<td><button class="icon-btn" data-action="edit-entry" data-id="${entry.id}" aria-label="Edit ${escape(entry.name)}">${icon('edit')}</button></td>`:''}</tr>`;
  }).join('')}</tbody></table></div>`;
 }
 
@@ -110,14 +147,62 @@ function accountsPage() {
  return heading('Accounts','Manage your banks, cash, credit cards and loans.',button('new-account','Add account','plus','primary'))+
  (state.accounts.length?`<div class="account-grid">${state.accounts.map(account=>{
   const balance=amounts[account.id];
-  return `<article class="card"><div class="stat-top"><span class="account-icon-title"><span class="badge-icon ${isDebt(account.type)?'amber':'blue'}">${icon(accountSymbol(account.type))}</span>${escape(account.name)}</span><button class="icon-btn" data-action="edit-account" data-id="${account.id}" aria-label="Edit ${escape(account.name)}">${icon('edit')}</button></div><div class="big-number">${money(isDebt(account.type)?Math.abs(balance):balance)}</div><small>${types[account.type]} · ${balance<0?'Amount owed':'Current balance'}</small></article>`;
+  if (account.type==='card') {
+   const {limit, used, available, utilization} = creditCardMetrics(account, balance);
+   const utilText = Number(utilization.toFixed(1)) + '%';
+   const detail = limit > 0
+    ? `Credit card · Amount used · ${money(available)} available of ${money(limit)} (${utilText})`
+    : 'Credit card · Amount used · Set credit limit';
+   return `<article class="card"><div class="stat-top"><span class="account-icon-title"><span class="badge-icon amber">${icon(accountSymbol(account.type))}</span>${escape(account.name)}</span><button class="icon-btn" data-action="edit-account" data-id="${account.id}" aria-label="Edit ${escape(account.name)}">${icon('edit')}</button></div><div class="big-number">${money(used)}</div><small>${detail}</small></article>`;
+  }
+  return `<article class="card"><div class="stat-top"><span class="account-icon-title"><span class="badge-icon ${isDebt(account.type)?'amber':'blue'}">${icon(accountSymbol(account.type))}</span>${escape(account.name)}</span><button class="icon-btn" data-action="edit-account" data-id="${account.id}" aria-label="Edit ${escape(account.name)}">${icon('edit')}</button></div><div class="big-number">${money(isDebt(account.type)?Math.max(0,-balance):balance)}</div><small>${types[account.type]} · ${isDebt(account.type)?(balance<0?'Amount owed':'Paid off'):'Current balance'}</small></article>`;
  }).join('')}</div>`:'<div class="panel empty">Add your first account to start tracking balances.</div>');
 }
+function transactionSearchTokens(entry) {
+ const category = entry.type === 'transfer' ? 'Transfer' : categoryName(entry.category);
+ const fromAccount = accountName(entry.account);
+ const toAccount = entry.destination ? accountName(entry.destination) : '';
+ const rupees = entry.amount / 100;
+ const whole = Math.trunc(rupees);
+ const formattedExact = money(entry.amount);
+ const formattedWhole = wholeMoneyFormat.format(whole);
+ return [
+  entry.name,
+  category,
+  fromAccount,
+  toAccount,
+  entry.type,
+  entry.time || '',
+  String(rupees),
+  rupees.toFixed(2),
+  String(whole),
+  formattedExact,
+  formattedWhole,
+  formattedExact.replace(/^₹\s*/, ''),
+  formattedWhole.replace(/^₹\s*/, '')
+ ];
+}
+function matchesTransactionQuery(entry, rawQuery) {
+ const needle = rawQuery.trim().toLowerCase();
+ if (!needle) return true;
+ return transactionSearchTokens(entry).some(value => value.toLowerCase().includes(needle));
+}
+function matchCountText(matched, total) {
+ return `Showing ${countFormat.format(matched)} of ${countFormat.format(total)} ${total === 1 ? 'transaction' : 'transactions'}`;
+}
 function filteredTransactions() {
- return latest(state.transactions).filter(entry=>(!typeFilter || entry.type===typeFilter) && [entry.name,accountName(entry.account),entry.destination?accountName(entry.destination):'',entry.category?categoryName(entry.category):'',entry.type].some(value=>value.toLowerCase().includes(query.trim().toLowerCase())));
+ return latest(state.transactions).filter(entry=>(!typeFilter || entry.type===typeFilter) && matchesTransactionQuery(entry, query));
+}
+function updateTransactionResults() {
+ const entries = filteredTransactions();
+ const countEl = document.querySelector('#transaction-match-count');
+ if (countEl) countEl.textContent = matchCountText(entries.length, state.transactions.length);
+ const resultsEl = document.querySelector('#transaction-results');
+ if (resultsEl) resultsEl.innerHTML = table(entries, true);
 }
 function transactionsPage() {
- return heading('Transactions','Find and edit your income, expenses and transfers.')+`<section class="panel"><div class="filters"><input type="search" id="search" aria-label="Search transactions" placeholder="Search transactions…" value="${escape(query)}"><select id="type-filter" aria-label="Transaction type">${options([['','All types'],['income','Income'],['expense','Expense'],['transfer','Transfer']],typeFilter)}</select></div><div id="transaction-results">${table(filteredTransactions(),true)}</div></section>`;
+ const entries = filteredTransactions();
+ return heading('Transactions','Find and edit your income, expenses and transfers.')+`<section class="panel"><div class="filters"><div class="search-wrap search-wrap-grow"><input type="search" id="search" aria-label="Search transactions" placeholder="Search by category, notes, amount, or account..." value="${escape(query)}"><button type="button" class="search-clear" data-action="clear-search" aria-label="Clear search" ${query ? '' : 'hidden'}>×</button></div><select id="type-filter" aria-label="Transaction type">${options([['','All types'],['income','Income'],['expense','Expense'],['transfer','Transfer']],typeFilter)}</select></div><p class="search-count" id="transaction-match-count">${matchCountText(entries.length, state.transactions.length)}</p><div id="transaction-results">${table(entries,true)}</div></section>`;
 }
 function categoriesPage() {
  return heading('Categories','Give each income or expense a place.',button('new-category','Add category','plus','primary'))+`<div class="manage-grid">${['income','expense'].map(type=>`<section class="panel"><div class="panel-head"><h2>${type==='income'?'Income':'Expenses'}</h2></div>${state.categories.filter(item=>item.type===type).map(item=>`<div class="category-row"><span><span class="badge-icon ${type==='income'?'mint':'rose'}">${icon('tag')}</span>${escape(item.name)}</span><button class="icon-btn" data-action="edit-category" data-id="${item.id}" aria-label="Edit ${escape(item.name)}">${icon('edit')}</button></div>`).join('') || '<div class="empty">No categories yet.</div>'}</section>`).join('')}</div>`;
@@ -286,9 +371,9 @@ function openMyMoneyImport() {
 }
 
 function mapMyMoneyTransfers(contents,dateOrder,{accountNames,pendingTransfers}) {
- const rows = pendingTransfers.map(({rowNumber,date,amount,account,category,notes})=>`
+ const rows = pendingTransfers.map(({rowNumber,date,time,amount,account,category,notes})=>`
   <fieldset class="transfer-fields">
-   <legend>Record ${rowNumber} · ${displayDate(date)} · ${money(amount)}</legend>
+   <legend>Record ${rowNumber} · ${displayDateTime(date, time)} · ${money(amount)}</legend>
    <p>${account?`The file lists ${escape(account)}.`:'The account field is blank.'}</p>
    ${category?`<small>Category shown as ${escape(category)}</small>`:''}
    ${notes?`<small>${escape(notes)}</small>`:''}
@@ -352,7 +437,7 @@ function insightsPage() {
  const entries = periodEntries(monthAt(month,-1));
  const income = sum(entries,'income');
  const expenses = sum(entries,'expense');
- const owed = Object.values(balances()).some(amount=>amount<0);
+ const owed = accountSummary().totalOwed > 0;
  const tips = [];
  if (!entries.some(entry=>entry.type!=='transfer')) {
   tips.push('Track a full month of income and expenses to see how much you typically have left.');
@@ -453,6 +538,7 @@ function editEntry(entry) {
    if(!Number.isFinite(amount) || amount<=0)return 'Enter an amount greater than zero, with up to two decimal places.';
    if(type==='transfer' && (!destination || account===destination))return 'Choose two different accounts.';
    const updated={id:entry?.id || crypto.randomUUID(), name:name.trim(),type,account,amount,date};
+   if(entry?.time)updated.time=entry.time;
    if(type==='transfer')updated.destination=destination;
    else updated.category=category;
    if(entry)state.transactions[state.transactions.indexOf(entry)]=updated;
@@ -486,6 +572,7 @@ function editAccount(account) {
  show(account?'Edit account':'Add account',
  `${input('Account name','name',account?.name,`required maxlength="${Math.max(60,account?.name.length || 0)}" placeholder="e.g. HDFC Savings"`)}
  ${select('Account type','type',Object.entries(types),account?.type || 'bank')}
+ <div class="field" id="limit-field"><label for="credit-limit">Credit limit (₹)</label><input id="credit-limit" name="limit" value="${account?.limit ? account.limit/100 : 0}" inputmode="decimal"><small>Total credit card limit. Kept separate from owned cash and net worth.</small></div>
  <div class="field"><label for="opening" id="opening-label">Opening balance (₹)</label><input id="opening" name="opening" value="${account?(isDebt(account.type)?-account.opening:account.opening)/100:0}" required inputmode="decimal"><small id="opening-help"></small></div>`,
  data=>{
   const name=data.get('name').trim(), type=data.get('type');
@@ -495,6 +582,12 @@ function editAccount(account) {
   if(!name)return 'Enter an account name.';
   if(!Number.isFinite(amount) || (isDebt(type) && negative))return 'Enter a valid opening amount with up to two decimal places.';
   const updated={id:account?.id || crypto.randomUUID(),name,type,opening:(isDebt(type)||negative?-1:1)*amount};
+  if (type==='card') {
+   const limitRaw=data.get('limit').trim() || '0';
+   const limit=parsePaise(limitRaw);
+   if(!Number.isFinite(limit) || limit<0)return 'Enter a valid credit limit with up to two decimal places.';
+   updated.limit=limit;
+  }
   if(account)state.accounts[state.accounts.indexOf(account)]=updated;
   else state.accounts.push(updated);
   finish(account?'Account updated.':'Account added.');
@@ -509,9 +602,16 @@ function editAccount(account) {
  }:null);
  const form=dialogContent.querySelector('form');
  function updateLabel(){
-  const debt=isDebt(form.elements.type.value);
-  form.querySelector('#opening-label').textContent=debt?'Opening amount owed (₹)':'Opening balance (₹)';
-  form.querySelector('#opening-help').textContent=debt?'Enter the outstanding amount as a positive number.':'Enter the balance before the transactions you plan to record.';
+  const type=form.elements.type.value;
+  const isCard=type==='card';
+  const debt=isDebt(type);
+  const limitField=form.querySelector('#limit-field');
+  const limitInput=form.querySelector('#credit-limit');
+  limitField.hidden=!isCard;
+  limitInput.required=isCard;
+  limitInput.disabled=!isCard;
+  form.querySelector('#opening-label').textContent=isCard?'Opening amount used (₹)':debt?'Opening amount owed (₹)':'Opening balance (₹)';
+  form.querySelector('#opening-help').textContent=isCard?'Amount already owed on this card before recorded transactions (usually 0).':debt?'Enter the outstanding amount as a positive number.':'Enter the balance before the transactions you plan to record.';
  }
  form.elements.type.onchange=updateLabel;
  updateLabel();
@@ -556,6 +656,7 @@ document.addEventListener('click',event=>{
   'edit-category':()=>editCategory(state.categories.find(item=>item.id===id)),
   'accent':()=>{state.appearance.accent=value;save();document.querySelector(`[data-value="${value}"]`)?.focus();},
   'reset-appearance':()=>{state.appearance={...defaults};save('Appearance reset.');document.querySelector('[data-action=reset-appearance]')?.focus();},
+  'clear-search':()=>{clearTimeout(searchTimer);query='';const el=document.querySelector('#search');if(el){el.value='';el.focus();}const clr=document.querySelector('[data-action=clear-search]');if(clr)clr.hidden=true;updateTransactionResults();},
   'clear-demo':()=>confirmAction('Start with a clean workspace?','This clears all accounts, transactions and category changes in this workspace. Your appearance preferences are kept.','Start fresh',()=>{
    const appearance=state.appearance;
    state=initial(false);state.appearance=appearance;resetOverviewCategoryFilters();finish('Your workspace is ready.');
@@ -566,14 +667,20 @@ document.addEventListener('click',event=>{
 document.querySelector('#new-entry').addEventListener('click',()=>editEntry());
 document.addEventListener('change',event=>{
  const {id,value}=event.target;
- if(id==='type-filter'){typeFilter=value;document.querySelector('#transaction-results').innerHTML=table(filteredTransactions(),true);}
+ if(id==='type-filter'){typeFilter=value;updateTransactionResults();}
  const preferences={'custom-accent':'accent','font-choice':'font','size-choice':'size'};
  if(preferences[id]){state.appearance[preferences[id]]=value;save();document.getElementById(id)?.focus();}
 });
 document.addEventListener('input',event=>{
  if(event.target.id!=='search')return;
- query=event.target.value;
- document.querySelector('#transaction-results').innerHTML=table(filteredTransactions(),true);
+ const value=event.target.value;
+ const clr=document.querySelector('[data-action=clear-search]');
+ if(clr)clr.hidden=!value;
+ clearTimeout(searchTimer);
+ searchTimer=setTimeout(()=>{
+  query=value;
+  updateTransactionResults();
+ },150);
 });
 window.addEventListener('hashchange',render);
 window.addEventListener('resize',drawChart);

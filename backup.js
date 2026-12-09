@@ -43,6 +43,10 @@ const {createRupeeBackup, restoreRupeeBackup} = (() => {
   return Number.isFinite(parsed.valueOf()) && parsed.toISOString().slice(0,10) === value;
  }
 
+ function isTime(value) {
+  return typeof value === 'string' && /^(1[0-2]|[1-9]):[0-5]\d\s(?:AM|PM)$/.test(value);
+ }
+
  function assert(condition, details) {
   if (!condition) throw new Error('Invalid workspace data. ' + details);
  }
@@ -59,10 +63,15 @@ const {createRupeeBackup, restoreRupeeBackup} = (() => {
   const accounts = workspace.accounts.map(account => {
    assert(isRecord(account) && isId(account.id) && isLabel(account.name) && accountTypes.has(account.type) &&
     isPaise(account.opening) && !accountIds.has(account.id), 'An account is invalid or duplicated.');
-   const {id, name, type, opening} = account;
+   const {id, name, type, opening, limit} = account;
    assert((type !== 'card' && type !== 'loan') || opening <= 0, 'A debt account has an invalid opening balance.');
    accountIds.add(id);
-   return {id,name,type,opening};
+   const entry = {id,name,type,opening};
+   if (type === 'card' && limit !== undefined) {
+    assert(isPaise(limit) && limit >= 0, 'A credit card has an invalid credit limit.');
+    entry.limit = limit;
+   }
+   return entry;
   });
 
   const categoryById = new Map();
@@ -79,9 +88,13 @@ const {createRupeeBackup, restoreRupeeBackup} = (() => {
    assert(isRecord(transaction) && isId(transaction.id) && isLabel(transaction.name) && entryTypes.has(transaction.type) &&
     accountIds.has(transaction.account) && isPaise(transaction.amount) && transaction.amount > 0 && isDate(transaction.date) &&
     !entryIds.has(transaction.id), 'A transaction is invalid or duplicated.');
-   const {id, name, type, account, amount, date, destination, category} = transaction;
+   const {id, name, type, account, amount, date, time, destination, category} = transaction;
    entryIds.add(id);
    const entry = {id,name,type,account,amount,date};
+   if (time !== undefined) {
+    assert(isTime(time), 'A transaction has an invalid time.');
+    entry.time = time;
+   }
    if (type === 'transfer') {
     assert(accountIds.has(destination) && account !== destination, 'A transfer needs two different accounts.');
     entry.destination = destination;

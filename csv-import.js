@@ -66,19 +66,32 @@ function readRupeeCsvRows(text) {
     row = [];
   };
 
-  // SECURITY: Limit total number of records to prevent DoS
-  let recordCount = 0;
-
   for (let index = 0; index < source.length && rows.length < MAX_RECORDS; index++) {
     const char = source[index];
     if (mode === 'quoted') {
       if (char !== '"') {
-        field += char;
+        if (char === '\r' && source[index + 1] === '\n') {
+          field += '\n';
+          index++;
+        } else {
+          field += char;
+        }
       } else if (source[index + 1] === '"') {
         field += '"';
         index++;
       } else {
-        mode = 'closed';
+        // Allow optional horizontal whitespace after a closing quote before delimiter/line break/EOF
+        let nextIndex = index + 1;
+        while (nextIndex < source.length && (source[nextIndex] === ' ' || source[nextIndex] === '\t')) {
+          nextIndex++;
+        }
+        const followingChar = source[nextIndex];
+        if (nextIndex >= source.length || followingChar === ',' || followingChar === '\r' || followingChar === '\n') {
+          mode = 'closed';
+          index = nextIndex - 1;
+        } else {
+          throw new Error('The CSV contains an incorrectly quoted field.');
+        }
       }
     } else if (char === ',') {
       finishField();
@@ -86,24 +99,15 @@ function readRupeeCsvRows(text) {
       if (char === '\r' && source[index + 1] === '\n') index++;
       finishRow();
     } else if (char === '"' && mode === 'start') {
+      field = '';
       mode = 'quoted';
-    } else if (char === '"') {
-      // Check for trailing whitespace after closing quote before delimiter or line break
-      let nextIndex = index + 1;
-      while (nextIndex < source.length && /\s/u.test(source[nextIndex])) {
-        nextIndex++;
-      }
-      const followingChar = source[nextIndex];
-      
-      // Allow closing quote followed by optional whitespace and then delimiter/line break/end
-      if (followingChar === ',' || followingChar === '\r' || followingChar === '\n' || nextIndex >= source.length) {
-        mode = 'closed';
-      } else {
-        throw new Error('The CSV contains an incorrectly quoted field.');
-      }
+    } else if (char === '"' || mode === 'closed') {
+      throw new Error('The CSV contains an incorrectly quoted field.');
     } else {
       field += char;
-      mode = 'plain';
+      if (mode !== 'start' || (char !== ' ' && char !== '\t')) {
+        mode = 'plain';
+      }
     }
   }
 
@@ -391,4 +395,7 @@ function parseRupeeCsv(text) {
   };
 }
 
-module.exports = parseRupeeCsv;
+if (typeof module !== 'undefined' && module.exports) {
+  module.exports = parseRupeeCsv;
+  module.exports.readRupeeCsvRows = readRupeeCsvRows;
+}
