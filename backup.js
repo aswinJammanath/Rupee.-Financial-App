@@ -43,6 +43,10 @@ const {createRupeeBackup, restoreRupeeBackup} = (() => {
   return Number.isFinite(parsed.valueOf()) && parsed.toISOString().slice(0,10) === value;
  }
 
+ function isTime(value) {
+  return typeof value === 'string' && /^(1[0-2]|[1-9]):[0-5]\d\s(?:AM|PM)$/.test(value);
+ }
+
  function assert(condition, details) {
   if (!condition) throw new Error('Invalid workspace data. ' + details);
  }
@@ -79,9 +83,13 @@ const {createRupeeBackup, restoreRupeeBackup} = (() => {
    assert(isRecord(transaction) && isId(transaction.id) && isLabel(transaction.name) && entryTypes.has(transaction.type) &&
     accountIds.has(transaction.account) && isPaise(transaction.amount) && transaction.amount > 0 && isDate(transaction.date) &&
     !entryIds.has(transaction.id), 'A transaction is invalid or duplicated.');
-   const {id, name, type, account, amount, date, destination, category} = transaction;
+   const {id, name, type, account, amount, date, time, destination, category} = transaction;
    entryIds.add(id);
    const entry = {id,name,type,account,amount,date};
+   if (time !== undefined) {
+    assert(isTime(time), 'A transaction has an invalid time.');
+    entry.time = time;
+   }
    if (type === 'transfer') {
     assert(accountIds.has(destination) && account !== destination, 'A transfer needs two different accounts.');
     entry.destination = destination;

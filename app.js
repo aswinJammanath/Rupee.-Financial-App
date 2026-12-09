@@ -14,6 +14,7 @@ const monthAt = (month, offset) => {
  return date.toISOString().slice(0,7);
 };
 const displayDate = value => new Intl.DateTimeFormat('en-IN',{day:'numeric',month:'short',year:'numeric',timeZone:'UTC'}).format(new Date(value));
+const displayDateTime = (date, time) => time ? `${displayDate(date)}, ${escape(time)}` : displayDate(date);
 const types = {bank:'Bank account', cash:'Cash', card:'Credit card', loan:'Loan', wallet:'Wallet'};
 const categories = [
  ['salary','Salary','income'],['freelance','Freelance','income'],['interest','Interest','income'],
@@ -90,7 +91,14 @@ function balances(today = indiaDate()) {
 }
 const periodEntries = month => state.transactions.filter(entry=>entry.date.startsWith(month));
 const sum = (entries,type) => entries.reduce((total,entry)=>total+(entry.type===type ? entry.amount : 0),0);
-const latest = entries => [...entries].reverse().sort((a,b)=>b.date.localeCompare(a.date));
+function timeMinutes(time) {
+ const match = /^(1[0-2]|[1-9]):([0-5]\d)\s(AM|PM)$/i.exec(time || '');
+ if (!match) return -1;
+ let hour = Number(match[1]) % 12;
+ if (match[3].toUpperCase() === 'PM') hour += 12;
+ return hour * 60 + Number(match[2]);
+}
+const latest = entries => [...entries].reverse().sort((a,b)=>b.date.localeCompare(a.date) || timeMinutes(b.time) - timeMinutes(a.time));
 const button = (action, label, symbol, extra='') => `<button class="button ${extra}" data-action="${action}">${symbol ? icon(symbol) : ''}${label}</button>`;
 const heading = (title, text, action='') => `<div class="page-head"><div><h1>${title}</h1><p>${text}</p></div>${action}</div>`;
 const stat = (label, amount, sub, symbol, tone='') => `<article class="card"><div class="stat-top"><span class="badge-icon ${tone}">${icon(symbol)}</span>${label}</div><div class="big-number">${money(amount)}</div><small>${sub}</small></article>`;
@@ -100,7 +108,7 @@ function table(entries, editable=false) {
  return `<div class="table-scroll"><table><thead><tr><th scope="col">Description</th><th scope="col">Category</th><th scope="col">Account</th><th scope="col">Date</th><th scope="col" class="money">Amount</th>${editable?'<th scope="col">Edit</th>':''}</tr></thead><tbody>${entries.map(entry=>{
  const [symbol,tone,sign]={income:['down','mint','+'],expense:['up','rose','−'],transfer:['swap','blue','']}[entry.type];
  const accounts=escape(accountName(entry.account))+(entry.type==='transfer'?' → '+escape(accountName(entry.destination)):'');
- return `<tr><td><div class="transaction-title"><span class="badge-icon ${tone}">${icon(symbol)}</span><span class="entry-description" title="${escape(entry.name)}">${escape(entry.name)}</span></div></td><td><span class="pill">${entry.type==='transfer'?'Transfer':escape(categoryName(entry.category))}</span></td><td>${accounts}</td><td>${displayDate(entry.date)}</td><td class="money ${entry.type}">${sign}${money(entry.amount)}</td>${editable?`<td><button class="icon-btn" data-action="edit-entry" data-id="${entry.id}" aria-label="Edit ${escape(entry.name)}">${icon('edit')}</button></td>`:''}</tr>`;
+ return `<tr><td><div class="transaction-title"><span class="badge-icon ${tone}">${icon(symbol)}</span><span class="entry-description" title="${escape(entry.name)}">${escape(entry.name)}</span></div></td><td><span class="pill">${entry.type==='transfer'?'Transfer':escape(categoryName(entry.category))}</span></td><td>${accounts}</td><td>${displayDateTime(entry.date, entry.time)}</td><td class="money ${entry.type}">${sign}${money(entry.amount)}</td>${editable?`<td><button class="icon-btn" data-action="edit-entry" data-id="${entry.id}" aria-label="Edit ${escape(entry.name)}">${icon('edit')}</button></td>`:''}</tr>`;
  }).join('')}</tbody></table></div>`;
 }
 
@@ -114,7 +122,7 @@ function accountsPage() {
  }).join('')}</div>`:'<div class="panel empty">Add your first account to start tracking balances.</div>');
 }
 function filteredTransactions() {
- return latest(state.transactions).filter(entry=>(!typeFilter || entry.type===typeFilter) && [entry.name,accountName(entry.account),entry.destination?accountName(entry.destination):'',entry.category?categoryName(entry.category):'',entry.type].some(value=>value.toLowerCase().includes(query.trim().toLowerCase())));
+ return latest(state.transactions).filter(entry=>(!typeFilter || entry.type===typeFilter) && [entry.name,accountName(entry.account),entry.destination?accountName(entry.destination):'',entry.category?categoryName(entry.category):'',entry.type,entry.time || ''].some(value=>value.toLowerCase().includes(query.trim().toLowerCase())));
 }
 function transactionsPage() {
  return heading('Transactions','Find and edit your income, expenses and transfers.')+`<section class="panel"><div class="filters"><input type="search" id="search" aria-label="Search transactions" placeholder="Search transactions…" value="${escape(query)}"><select id="type-filter" aria-label="Transaction type">${options([['','All types'],['income','Income'],['expense','Expense'],['transfer','Transfer']],typeFilter)}</select></div><div id="transaction-results">${table(filteredTransactions(),true)}</div></section>`;
@@ -286,9 +294,9 @@ function openMyMoneyImport() {
 }
 
 function mapMyMoneyTransfers(contents,dateOrder,{accountNames,pendingTransfers}) {
- const rows = pendingTransfers.map(({rowNumber,date,amount,account,category,notes})=>`
+ const rows = pendingTransfers.map(({rowNumber,date,time,amount,account,category,notes})=>`
   <fieldset class="transfer-fields">
-   <legend>Record ${rowNumber} · ${displayDate(date)} · ${money(amount)}</legend>
+   <legend>Record ${rowNumber} · ${displayDateTime(date, time)} · ${money(amount)}</legend>
    <p>${account?`The file lists ${escape(account)}.`:'The account field is blank.'}</p>
    ${category?`<small>Category shown as ${escape(category)}</small>`:''}
    ${notes?`<small>${escape(notes)}</small>`:''}
@@ -453,6 +461,7 @@ function editEntry(entry) {
    if(!Number.isFinite(amount) || amount<=0)return 'Enter an amount greater than zero, with up to two decimal places.';
    if(type==='transfer' && (!destination || account===destination))return 'Choose two different accounts.';
    const updated={id:entry?.id || crypto.randomUUID(), name:name.trim(),type,account,amount,date};
+   if(entry?.time)updated.time=entry.time;
    if(type==='transfer')updated.destination=destination;
    else updated.category=category;
    if(entry)state.transactions[state.transactions.indexOf(entry)]=updated;
