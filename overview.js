@@ -13,15 +13,30 @@ const {overview, drawChart, resetOverviewCategoryFilters} = (() => {
  const compactNumber = new Intl.NumberFormat('en-IN',{notation:'compact',maximumFractionDigits:1});
  const formatDay = value => dayFormat.format(toDate(value));
  const formatMonth = value => monthFormat.format(toDate(value));
+ const collapsedKey = 'rupee-overview-sections-v1';
  let selectedPeriod = 'month';
  let selectedDate;
  let customRange;
  let categoryMenuOpen = false;
  let chartBuckets = [];
+ let chartLayout = null;
+ let hoveredIndex = -1;
  let drillCategory = null;
  let showAllInline = false;
  let customProjectionSavingsPaise = null;
  const excluded = new Set();
+ const collapsedSections = loadCollapsed();
+
+ function loadCollapsed() {
+  try {
+   const saved = JSON.parse(localStorage.getItem(collapsedKey));
+   return saved && typeof saved === 'object' ? saved : {};
+  } catch { return {}; }
+ }
+
+ function saveCollapsed() {
+  try { localStorage.setItem(collapsedKey, JSON.stringify(collapsedSections)); } catch {}
+ }
 
  function toDate(value) {
   return new Date(value+'T00:00:00Z');
@@ -194,12 +209,16 @@ const {overview, drawChart, resetOverviewCategoryFilters} = (() => {
   const label = buckets.map(({start,end,income,expense})=>
    rangeLabel({from:start,to:end})+' income '+money(income)+', expenses '+money(expense)
   ).join('. ');
-  return `<div class="chart-scroll" id="overview-cash-scroll"><canvas class="chart" id="overview-cash-chart" role="img" aria-label="${escape(label)}"></canvas></div>`;
+  return `<div class="chart-stage" id="overview-cash-stage"><div class="chart-scroll" id="overview-cash-scroll"><canvas class="chart" id="overview-cash-chart" role="img" aria-label="${escape(label)}"></canvas></div><div class="chart-tooltip" id="overview-cash-tooltip" hidden></div></div>`;
  }
 
- function drawChart() {
+ function drawChart(preserveScroll) {
+  const preserve = preserveScroll === true;
   const canvas = document.querySelector('#overview-cash-chart');
-  if (!canvas || !chartBuckets.length) return;
+  if (!canvas || !chartBuckets.length) {
+   chartLayout = null;
+   return;
+  }
   const scrollEl = document.querySelector('#overview-cash-scroll');
   const rect = canvas.getBoundingClientRect();
   const containerWidth = scrollEl?.clientWidth || rect.width || 600;
@@ -227,7 +246,11 @@ const {overview, drawChart, resetOverviewCategoryFilters} = (() => {
   const top = 12;
   const bottom = height-25;
   const spacing = (right-left)/chartBuckets.length;
-  if (spacing<=0) return;
+  if (spacing<=0) {
+   chartLayout = null;
+   return;
+  }
+  chartLayout = { left, right, top, bottom, spacing, width, height };
   ctx.textBaseline = 'middle';
   for (let tick=0;tick<=4;tick++) {
    const y = bottom-(bottom-top)*tick/4;
@@ -242,6 +265,10 @@ const {overview, drawChart, resetOverviewCategoryFilters} = (() => {
    ctx.fillText(axisLabel(tick*step),left-8,y);
   }
   for (const [index,bucket] of chartBuckets.entries()) {
+   if (index === hoveredIndex) {
+    ctx.fillStyle='rgba(73, 66, 223, 0.06)';
+    ctx.fillRect(left + spacing * index + 2, top, Math.max(1, spacing - 4), bottom - top);
+   }
    const center = left+spacing*(index+.5);
    const gap = Math.min(2,spacing*.1);
    const bar = Math.min(22,spacing*.32);
@@ -261,8 +288,55 @@ const {overview, drawChart, resetOverviewCategoryFilters} = (() => {
    ctx.fillStyle='#687189';
    ctx.fillText(bucket.label,center,bottom+15,Math.max(40,spacing-6));
   }
-  if (scrollEl && width > containerWidth) {
+  if (!preserve && scrollEl && width > containerWidth) {
    scrollEl.scrollLeft = scrollEl.scrollWidth;
+  }
+ }
+
+ function showChartTooltip(index, clientX, clientY) {
+  const stage = document.querySelector('#overview-cash-stage');
+  const canvas = document.querySelector('#overview-cash-chart');
+  const tooltip = document.querySelector('#overview-cash-tooltip');
+  const bucket = chartBuckets[index];
+  if (!stage || !canvas || !tooltip || !bucket || !chartLayout) return;
+
+  const net = bucket.income - bucket.expense;
+  const netTone = net >= 0 ? 'var(--green)' : 'var(--red)';
+  const netText = net > 0 ? `+${money(net)}` : money(net);
+  tooltip.innerHTML = `<strong class="chart-tooltip-title">${escape(bucket.label)}</strong>
+   <div class="chart-tooltip-row"><span>Income</span><b>${money(bucket.income)}</b></div>
+   <div class="chart-tooltip-row"><span>Expenses</span><b>${money(bucket.expense)}</b></div>
+   <div class="chart-tooltip-row"><span>Net Savings</span><b style="color:${netTone}">${netText}</b></div>`;
+  tooltip.hidden = false;
+
+  const stageRect = stage.getBoundingClientRect();
+  const canvasRect = canvas.getBoundingClientRect();
+  const margin = 8;
+  const tipWidth = tooltip.offsetWidth || 180;
+  const tipHeight = tooltip.offsetHeight || 96;
+  const stageWidth = stage.clientWidth || stageRect.width || 600;
+  const stageHeight = stage.clientHeight || stageRect.height || 210;
+
+  const colCenterX = (canvasRect.left - stageRect.left) + chartLayout.left + (index + 0.5) * chartLayout.spacing;
+  const rawLeft = colCenterX - tipWidth / 2;
+  const clampedLeft = Math.max(margin, Math.min(stageWidth - tipWidth - margin, rawLeft));
+
+  const cursorY = Number.isFinite(clientY) ? (clientY - stageRect.top) : chartLayout.top + 20;
+  const rawTop = cursorY - tipHeight - 12;
+  const clampedTop = rawTop >= margin
+   ? Math.min(stageHeight - tipHeight - margin, rawTop)
+   : Math.max(margin, Math.min(stageHeight - tipHeight - margin, cursorY + 14));
+
+  tooltip.style.left = Math.round(clampedLeft) + 'px';
+  tooltip.style.top = Math.round(clampedTop) + 'px';
+ }
+
+ function hideChartTooltip() {
+  const tooltip = document.querySelector('#overview-cash-tooltip');
+  if (tooltip) tooltip.hidden = true;
+  if (hoveredIndex !== -1) {
+   hoveredIndex = -1;
+   drawChart(true);
   }
  }
 
@@ -412,24 +486,35 @@ const {overview, drawChart, resetOverviewCategoryFilters} = (() => {
   return cards + payoffCard;
  }
 
+ function stageSection(id, eyebrow, title, subtitle, bodyHtml, label) {
+  const collapsed = Boolean(collapsedSections[id]);
+  return `<section class="overview-stage" aria-label="${escape(label)}">
+   <button type="button" class="stage-toggle" data-overview-section="${id}" aria-expanded="${!collapsed}" aria-controls="overview-stage-${id}">
+    <div><span class="stage-eyebrow">${eyebrow}</span><h2>${title}</h2><p>${subtitle}</p></div>
+    <span class="stage-chevron" aria-hidden="true">▾</span>
+   </button>
+   <div class="stage-body" id="overview-stage-${id}" data-collapsed="${collapsed}" ${collapsed ? 'inert' : ''}>
+    <div class="stage-body-inner">${bodyHtml}</div>
+   </div>
+  </section>`;
+ }
+
  function futureProjectionSection(netWorth, totalOwed, avgSavings) {
   const activeSavings = customProjectionSavingsPaise !== null ? customProjectionSavingsPaise : avgSavings;
   const rupeesValue = Math.round(activeSavings / 100);
   const sliderBound = Math.max(50000, Math.abs(Math.round(avgSavings / 100)) * 2, Math.abs(rupeesValue) * 2);
   const clampedSlider = Math.max(-sliderBound, Math.min(sliderBound, rupeesValue));
-  return `<section class="overview-stage" aria-label="Future projection">
-   <div class="stage-head"><div><span class="stage-eyebrow">FUTURE</span><h2>Net worth &amp; payoff projection</h2><p>Interactive estimate using your monthly net savings</p></div></div>
-   <section class="panel" id="overview-future">
-    <div class="projection-controls">
-     <div class="projection-input-group">
-      <label>Monthly net savings (₹)<input type="number" id="projection-monthly-savings" step="100" value="${rupeesValue}"></label>
-      <label>Adjust<input type="range" id="projection-savings-slider" min="${-sliderBound}" max="${sliderBound}" step="500" value="${clampedSlider}" aria-label="Adjust monthly net savings"></label>
-     </div>
-     <button type="button" class="text-button" data-overview-reset-projection>Use historical avg (${money(avgSavings)})</button>
+  const body = `<section class="panel" id="overview-future">
+   <div class="projection-controls">
+    <div class="projection-input-group">
+     <label>Monthly net savings (₹)<input type="number" id="projection-monthly-savings" step="100" value="${rupeesValue}"></label>
+     <label>Adjust<input type="range" id="projection-savings-slider" min="${-sliderBound}" max="${sliderBound}" step="500" value="${clampedSlider}" aria-label="Adjust monthly net savings"></label>
     </div>
-    <div class="projection-grid" id="overview-projection-values" data-net-worth="${netWorth}" data-total-owed="${totalOwed}">${projectionCardsMarkup(netWorth, totalOwed, activeSavings)}</div>
-   </section>
+    <button type="button" class="text-button" data-overview-reset-projection>Use historical avg (${money(avgSavings)})</button>
+   </div>
+   <div class="projection-grid" id="overview-projection-values" data-net-worth="${netWorth}" data-total-owed="${totalOwed}">${projectionCardsMarkup(netWorth, totalOwed, activeSavings)}</div>
   </section>`;
+  return stageSection('future', 'FUTURE', 'Net worth &amp; payoff projection', 'Interactive estimate using your monthly net savings', body, 'Future projection');
  }
 
  function results(range) {
@@ -446,20 +531,17 @@ const {overview, drawChart, resetOverviewCategoryFilters} = (() => {
   const allMonths = allMonthBuckets(categoryIds);
   const past = pastAnalytics(allMonths);
   chartBuckets = allMonths;
+  hoveredIndex = -1;
 
-  return `<section class="overview-stage" aria-label="Past performance">
-   <div class="stage-head"><div><span class="stage-eyebrow">PAST</span><h2>Historical cash flow &amp; savings</h2><p>${past.spanLabel}</p></div></div>
-   <div class="overview-past-stats">
+  const pastBody = `<div class="overview-past-stats">
     <div class="overview-past-stat"><small>Avg monthly income</small><strong>${money(past.avgIncome)}</strong></div>
     <div class="overview-past-stat"><small>Avg monthly expenses</small><strong>${money(past.avgExpense)}</strong></div>
     <div class="overview-past-stat"><small>Avg monthly net savings</small><strong class="${past.avgSavings >= 0 ? 'income' : 'expense'}">${money(past.avgSavings)}</strong></div>
     <div class="overview-past-stat"><small>Avg savings rate</small><strong>${formatPercent(past.savingsRate)}</strong></div>
    </div>
-   <section class="panel"><div class="panel-head"><div><h2>All-month cash flow</h2><p>Monthly totals across your full history · scroll horizontally</p></div><div class="legend"><span><i class="dot" style="background:var(--accent)"></i>Income</span><span><i class="dot" style="background:${expenseColor}"></i>Expenses</span></div></div>${chartMarkup(allMonths)}</section>
-  </section>
-  <section class="overview-stage" aria-label="Present snapshot">
-   <div class="stage-head"><div><span class="stage-eyebrow">PRESENT</span><h2>Balances, credit &amp; active period</h2><p>${rangeLabel(range)}</p></div></div>
-   <section class="stats" aria-label="Financial summary">
+   <section class="panel"><div class="panel-head"><div><h2>All-month cash flow</h2><p>Monthly totals across your full history · scroll horizontally</p></div><div class="legend"><span><i class="dot" style="background:var(--accent)"></i>Income</span><span><i class="dot" style="background:${expenseColor}"></i>Expenses</span></div></div>${chartMarkup(allMonths)}</section>`;
+
+  const presentBody = `<section class="stats" aria-label="Financial summary">
     ${stat('Net worth',netWorth,'Owned assets minus amount owed','wallet')}
     ${stat('Total owed',totalOwed,owedSub,'card','amber')}
     ${stat('Period income',income,'Selected dates and categories','down','mint')}
@@ -470,9 +552,11 @@ const {overview, drawChart, resetOverviewCategoryFilters} = (() => {
     <section class="panel"><div class="panel-head"><div><h2>Expense breakdown</h2><p>Click a category to view transactions inline</p></div></div>${breakdownChart(entries,'expense',spending,categoryIds)}</section>
     <section class="panel"><div class="panel-head"><div><h2>Income breakdown</h2><p>Click a category to view transactions inline</p></div></div>${breakdownChart(entries,'income',income,categoryIds)}</section>
    </div>
-   ${inlineTransactionsSection(entries, range, categoryIds)}
-  </section>
-  ${futureProjectionSection(netWorth, totalOwed, past.avgSavings)}`;
+   ${inlineTransactionsSection(entries, range, categoryIds)}`;
+
+  return stageSection('past', 'PAST', 'Historical cash flow &amp; savings', past.spanLabel, pastBody, 'Past performance')
+   + stageSection('present', 'PRESENT', 'Balances, credit &amp; active period', rangeLabel(range), presentBody, 'Present snapshot')
+   + futureProjectionSection(netWorth, totalOwed, past.avgSavings);
  }
 
  function overview() {
@@ -507,6 +591,26 @@ const {overview, drawChart, resetOverviewCategoryFilters} = (() => {
  }
 
  document.addEventListener('click',event=>{
+  const sectionToggle = event.target.closest('[data-overview-section]');
+  if (sectionToggle) {
+   const id = sectionToggle.dataset.overviewSection;
+   const nextCollapsed = !collapsedSections[id];
+   collapsedSections[id] = nextCollapsed;
+   saveCollapsed();
+   sectionToggle.setAttribute('aria-expanded', String(!nextCollapsed));
+   const body = document.querySelector(`#overview-stage-${id}`);
+   if (body) {
+    body.dataset.collapsed = String(nextCollapsed);
+    body.inert = nextCollapsed;
+   }
+   if (id === 'past' && !nextCollapsed) {
+    drawChart(true);
+   } else if (id === 'past' && nextCollapsed) {
+    hideChartTooltip();
+   }
+   return;
+  }
+
   const period = event.target.closest('[data-overview-period]');
   if (period) {
    const id = period.dataset.overviewPeriod;
@@ -615,6 +719,43 @@ const {overview, drawChart, resetOverviewCategoryFilters} = (() => {
  document.addEventListener('toggle',event=>{
   if (event.target.id==='overview-categories' && event.target.isConnected) {
    categoryMenuOpen=event.target.open;
+  }
+ },true);
+
+ document.addEventListener('mousemove',event=>{
+  const canvas = event.target?.id === 'overview-cash-chart' ? event.target : null;
+  if (!canvas || !chartLayout || !chartBuckets.length) {
+   if (hoveredIndex !== -1) hideChartTooltip();
+   return;
+  }
+  const rect = canvas.getBoundingClientRect();
+  const x = event.clientX - rect.left;
+  const y = event.clientY - rect.top;
+  if (x < chartLayout.left || x > chartLayout.right || y < 0 || y > chartLayout.bottom + 24) {
+   hideChartTooltip();
+   return;
+  }
+  const index = Math.floor((x - chartLayout.left) / chartLayout.spacing);
+  if (index < 0 || index >= chartBuckets.length) {
+   hideChartTooltip();
+   return;
+  }
+  if (hoveredIndex !== index) {
+   hoveredIndex = index;
+   drawChart(true);
+  }
+  showChartTooltip(index, event.clientX, event.clientY);
+ });
+
+ document.addEventListener('mouseout',event=>{
+  if (event.target?.id === 'overview-cash-chart' && !event.relatedTarget?.closest?.('#overview-cash-stage')) {
+   hideChartTooltip();
+  }
+ });
+
+ document.addEventListener('scroll',event=>{
+  if (event.target?.id === 'overview-cash-scroll') {
+   hideChartTooltip();
   }
  },true);
 
