@@ -24,6 +24,9 @@ const {overview, drawChart, resetOverviewCategoryFilters} = (() => {
  let drillCategory = null;
  let showAllInline = false;
  let customProjectionSavingsPaise = null;
+ let categoryQuery = '';
+ let overviewQuery = '';
+ let overviewSearchTimer;
  const excluded = new Set();
  const collapsedSections = loadCollapsed();
 
@@ -96,24 +99,42 @@ const {overview, drawChart, resetOverviewCategoryFilters} = (() => {
   return selected===choices.length ? 'All categories' : selected+' of '+choices.length+' selected';
  }
 
+ function visibleCategoryChoices(choices) {
+  const needle = categoryQuery.trim().toLowerCase();
+  if (!needle) return choices;
+  return choices.filter(choice => choice.label.toLowerCase().includes(needle));
+ }
+
+ function categoryGroupsMarkup(choices) {
+  const groups = [['expense','Expenses'],['income','Income'],['other','Other']];
+  const filtered = visibleCategoryChoices(choices);
+  const markup = groups.map(([type,label])=>{
+   const group = filtered.filter(choice=>choice.type===type);
+   if (!group.length) return '';
+   return `<fieldset><legend>${label}</legend>${group.map(choice=>
+    `<label><input type="checkbox" data-overview-category value="${escape(choice.value)}" ${excluded.has(choice.value)?'':'checked'}>${escape(choice.label)}</label>`
+   ).join('')}</fieldset>`;
+  }).join('');
+  return markup || '<small class="empty-inline">No matching categories.</small>';
+ }
+
  function categoryFilters() {
   const choices = filterChoices();
-  const groups = [['expense','Expenses'],['income','Income'],['other','Other']];
   return `<details id="overview-categories" class="overview-categories" ${categoryMenuOpen?'open':''}>
    <summary>Categories <span id="overview-category-summary">${categorySummary(choices)}</span></summary>
    <div class="overview-category-body">
-    <div class="overview-category-actions">
-     <button type="button" class="text-button" data-overview-categories="all">Select all</button>
-     <button type="button" class="text-button" data-overview-categories="none">Clear all</button>
+    <div class="overview-category-sticky">
+     <div class="search-wrap">
+      <input type="search" id="overview-category-search" aria-label="Search categories" placeholder="Search categories..." value="${escape(categoryQuery)}">
+      <button type="button" class="search-clear" data-overview-clear-category-search aria-label="Clear category search" ${categoryQuery ? '' : 'hidden'}>×</button>
+     </div>
+     <div class="overview-category-actions">
+      <button type="button" class="text-button" data-overview-categories="all">Select all</button>
+      <button type="button" class="text-button" data-overview-categories="none">Clear all</button>
+     </div>
     </div>
-    <div class="overview-category-groups">
-    ${groups.map(([type,label])=>{
-     const group = choices.filter(choice=>choice.type===type);
-     if (!group.length) return '';
-     return `<fieldset><legend>${label}</legend>${group.map(choice=>
-      `<label><input type="checkbox" data-overview-category value="${escape(choice.value)}" ${excluded.has(choice.value)?'':'checked'}>${escape(choice.label)}</label>`
-     ).join('')}</fieldset>`;
-    }).join('')}
+    <div class="overview-category-groups" id="overview-category-groups">
+     ${categoryGroupsMarkup(choices)}
     </div>
    </div>
   </details>`;
@@ -413,7 +434,7 @@ const {overview, drawChart, resetOverviewCategoryFilters} = (() => {
   return `<div style="margin-bottom:15px"><div class="manage-grid">${cards.map(creditCardChart).join('')}</div></div>`;
  }
 
- function inlineTransactionsSection(entries, range, categoryIds) {
+ function inlineTransactionsParts(entries, range, categoryIds) {
   const drilled = drillCategory
    ? entries.filter(entry => {
       if (entry.type !== drillCategory.type) return false;
@@ -421,8 +442,10 @@ const {overview, drawChart, resetOverviewCategoryFilters} = (() => {
       return drillCategory.ids.includes(id);
      })
    : entries;
-  const ordered = latest(drilled);
-  const expanded = Boolean(drillCategory) || showAllInline;
+  const searched = drilled.filter(entry => matchesTransactionQuery(entry, overviewQuery));
+  const ordered = latest(searched);
+  const hasSearch = Boolean(overviewQuery.trim());
+  const expanded = Boolean(drillCategory) || showAllInline || hasSearch;
   const visible = expanded ? ordered : ordered.slice(0, 5);
   const countText = `${ordered.length} ${ordered.length === 1 ? 'transaction' : 'transactions'}`;
   const title = drillCategory
@@ -430,18 +453,55 @@ const {overview, drawChart, resetOverviewCategoryFilters} = (() => {
    : (showAllInline ? 'All transactions in period' : 'Recent transactions');
   const action = drillCategory
    ? `<button type="button" class="text-button" data-overview-clear-drill>Show all categories</button>`
-   : (ordered.length > 5
+   : (!hasSearch && ordered.length > 5
       ? `<button type="button" class="text-button" data-overview-toggle-all>${showAllInline ? 'Show recent (5)' : `View all (${ordered.length})`} ${icon('chevron')}</button>`
       : '');
-  const drillTotal = drilled.reduce((acc, entry) => acc + entry.amount, 0);
+  const drillTotal = searched.reduce((acc, entry) => acc + entry.amount, 0);
   const filterBar = drillCategory
    ? `<div class="inline-filter-bar"><span class="inline-filter-pill">${drillCategory.type === 'income' ? 'Income' : 'Expense'}: ${escape(drillCategory.label)} · ${money(drillTotal)}</span><button type="button" class="text-button" data-overview-clear-drill>Clear filter</button></div>`
    : '';
+  return {
+   title,
+   subtitle: `${rangeLabel(range)} · ${countText}`,
+   action,
+   filterBar,
+   matchText: matchCountText(searched.length, drilled.length),
+   tableHtml: table(visible)
+  };
+ }
+
+ function inlineTransactionsSection(entries, range, categoryIds) {
+  const parts = inlineTransactionsParts(entries, range, categoryIds);
   return `<section class="panel" id="overview-inline-transactions">
-   <div class="panel-head"><div><h2>${title}</h2><p>${rangeLabel(range)} · ${countText}</p></div>${action}</div>
-   ${filterBar}
-   ${table(visible)}
+   <div class="panel-head"><div><h2 id="overview-inline-title">${parts.title}</h2><p id="overview-inline-subtitle">${parts.subtitle}</p></div><span id="overview-inline-action">${parts.action}</span></div>
+   <div class="inline-search-row">
+    <div class="search-wrap search-wrap-grow">
+     <input type="search" id="overview-transaction-search" aria-label="Search transactions in view" placeholder="Search by category, notes, amount, or account..." value="${escape(overviewQuery)}">
+     <button type="button" class="search-clear" data-overview-clear-tx-search aria-label="Clear transaction search" ${overviewQuery ? '' : 'hidden'}>×</button>
+    </div>
+    <p class="search-count" id="overview-transaction-match-count">${parts.matchText}</p>
+   </div>
+   <div id="overview-inline-body">${parts.filterBar}${parts.tableHtml}</div>
   </section>`;
+ }
+
+ function updateInlineTransactions() {
+  const range = dateRange();
+  const categoryIds = new Set(state.categories.map(category=>category.id));
+  const entries = state.transactions.filter(entry=>
+   entry.date>=range.from && entry.date<=range.to && !excluded.has(categoryKey(entry,categoryIds))
+  );
+  const parts = inlineTransactionsParts(entries, range, categoryIds);
+  const titleEl = document.querySelector('#overview-inline-title');
+  if (titleEl) titleEl.innerHTML = parts.title;
+  const subEl = document.querySelector('#overview-inline-subtitle');
+  if (subEl) subEl.textContent = parts.subtitle;
+  const actionEl = document.querySelector('#overview-inline-action');
+  if (actionEl) actionEl.innerHTML = parts.action;
+  const countEl = document.querySelector('#overview-transaction-match-count');
+  if (countEl) countEl.textContent = parts.matchText;
+  const bodyEl = document.querySelector('#overview-inline-body');
+  if (bodyEl) bodyEl.innerHTML = parts.filterBar + parts.tableHtml;
  }
 
  function projectionCardsMarkup(netWorth, totalOwed, monthlySavingsPaise) {
@@ -656,13 +716,45 @@ const {overview, drawChart, resetOverviewCategoryFilters} = (() => {
    return;
   }
 
+  if (event.target.closest('[data-overview-clear-category-search]')) {
+   categoryQuery = '';
+   const inputEl = document.querySelector('#overview-category-search');
+   if (inputEl) {
+    inputEl.value = '';
+    inputEl.focus();
+   }
+   const clr = document.querySelector('[data-overview-clear-category-search]');
+   if (clr) clr.hidden = true;
+   const groupsEl = document.querySelector('#overview-category-groups');
+   if (groupsEl) groupsEl.innerHTML = categoryGroupsMarkup(filterChoices());
+   return;
+  }
+
+  if (event.target.closest('[data-overview-clear-tx-search]')) {
+   clearTimeout(overviewSearchTimer);
+   overviewQuery = '';
+   const inputEl = document.querySelector('#overview-transaction-search');
+   if (inputEl) {
+    inputEl.value = '';
+    inputEl.focus();
+   }
+   const clr = document.querySelector('[data-overview-clear-tx-search]');
+   if (clr) clr.hidden = true;
+   updateInlineTransactions();
+   return;
+  }
+
   const action = event.target.closest('[data-overview-categories]');
   if (!action) return;
   const checked = action.dataset.overviewCategories==='all';
+  const visible = visibleCategoryChoices(filterChoices());
+  const visibleSet = new Set(visible.map(choice => choice.value));
+  for (const choice of visible) {
+   if (checked) excluded.delete(choice.value);
+   else excluded.add(choice.value);
+  }
   for (const checkbox of document.querySelectorAll('[data-overview-category]')) {
-   checkbox.checked=checked;
-   if (checked) excluded.delete(checkbox.value);
-   else excluded.add(checkbox.value);
+   if (visibleSet.has(checkbox.value)) checkbox.checked = checked;
   }
   refreshResults();
  });
@@ -681,6 +773,25 @@ const {overview, drawChart, resetOverviewCategoryFilters} = (() => {
 
  document.addEventListener('input',event=>{
   const field = event.target;
+  if (field.id === 'overview-category-search') {
+   categoryQuery = field.value;
+   const clr = document.querySelector('[data-overview-clear-category-search]');
+   if (clr) clr.hidden = !categoryQuery;
+   const groupsEl = document.querySelector('#overview-category-groups');
+   if (groupsEl) groupsEl.innerHTML = categoryGroupsMarkup(filterChoices());
+   return;
+  }
+  if (field.id === 'overview-transaction-search') {
+   const value = field.value;
+   const clr = document.querySelector('[data-overview-clear-tx-search]');
+   if (clr) clr.hidden = !value;
+   clearTimeout(overviewSearchTimer);
+   overviewSearchTimer = setTimeout(() => {
+    overviewQuery = value;
+    updateInlineTransactions();
+   }, 150);
+   return;
+  }
   if (field.id === 'projection-monthly-savings') {
    const value = Number(field.value);
    if (!Number.isFinite(value)) return;
@@ -719,6 +830,9 @@ const {overview, drawChart, resetOverviewCategoryFilters} = (() => {
  document.addEventListener('toggle',event=>{
   if (event.target.id==='overview-categories' && event.target.isConnected) {
    categoryMenuOpen=event.target.open;
+   if (event.target.open) {
+    event.target.querySelector('#overview-category-search')?.focus();
+   }
   }
  },true);
 
@@ -765,6 +879,9 @@ const {overview, drawChart, resetOverviewCategoryFilters} = (() => {
   drillCategory=null;
   showAllInline=false;
   customProjectionSavingsPaise=null;
+  categoryQuery='';
+  overviewQuery='';
+  clearTimeout(overviewSearchTimer);
  }
 
  return {overview,drawChart,resetOverviewCategoryFilters};

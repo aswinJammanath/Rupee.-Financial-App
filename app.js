@@ -7,6 +7,8 @@ const paths = {
 const icon = name => `<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${paths[name]}"/></svg>`;
 const escape = value => String(value ?? '').replace(/[&<>"']/g, char => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[char]);
 const money = paise => new Intl.NumberFormat('en-IN', {style:'currency',currency:'INR', minimumFractionDigits:paise % 100 ? 2 : 0, maximumFractionDigits:2}).format(paise / 100);
+const wholeMoneyFormat = new Intl.NumberFormat('en-IN', {style:'currency',currency:'INR', maximumFractionDigits:0});
+const countFormat = new Intl.NumberFormat('en-IN');
 const indiaDate = () => new Intl.DateTimeFormat('sv-SE',{timeZone:'Asia/Kolkata',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());
 const monthAt = (month, offset) => {
  const [year, index] = month.split('-').map(Number);
@@ -58,7 +60,7 @@ const key = 'rupee-finance-v1';
 let state;
 try { state = JSON.parse(localStorage.getItem(key)) || initial(true); } catch { state = initial(true); }
 let query = '', typeFilter = '';
-let toastTimer;
+let toastTimer, searchTimer;
 const content = document.querySelector('#content');
 const dialog = document.querySelector('#dialog');
 const dialogContent = document.querySelector('#dialog-content');
@@ -156,11 +158,51 @@ function accountsPage() {
   return `<article class="card"><div class="stat-top"><span class="account-icon-title"><span class="badge-icon ${isDebt(account.type)?'amber':'blue'}">${icon(accountSymbol(account.type))}</span>${escape(account.name)}</span><button class="icon-btn" data-action="edit-account" data-id="${account.id}" aria-label="Edit ${escape(account.name)}">${icon('edit')}</button></div><div class="big-number">${money(isDebt(account.type)?Math.max(0,-balance):balance)}</div><small>${types[account.type]} · ${isDebt(account.type)?(balance<0?'Amount owed':'Paid off'):'Current balance'}</small></article>`;
  }).join('')}</div>`:'<div class="panel empty">Add your first account to start tracking balances.</div>');
 }
+function transactionSearchTokens(entry) {
+ const category = entry.type === 'transfer' ? 'Transfer' : categoryName(entry.category);
+ const fromAccount = accountName(entry.account);
+ const toAccount = entry.destination ? accountName(entry.destination) : '';
+ const rupees = entry.amount / 100;
+ const whole = Math.trunc(rupees);
+ const formattedExact = money(entry.amount);
+ const formattedWhole = wholeMoneyFormat.format(whole);
+ return [
+  entry.name,
+  category,
+  fromAccount,
+  toAccount,
+  entry.type,
+  entry.time || '',
+  String(rupees),
+  rupees.toFixed(2),
+  String(whole),
+  formattedExact,
+  formattedWhole,
+  formattedExact.replace(/^₹\s*/, ''),
+  formattedWhole.replace(/^₹\s*/, '')
+ ];
+}
+function matchesTransactionQuery(entry, rawQuery) {
+ const needle = rawQuery.trim().toLowerCase();
+ if (!needle) return true;
+ return transactionSearchTokens(entry).some(value => value.toLowerCase().includes(needle));
+}
+function matchCountText(matched, total) {
+ return `Showing ${countFormat.format(matched)} of ${countFormat.format(total)} ${total === 1 ? 'transaction' : 'transactions'}`;
+}
 function filteredTransactions() {
- return latest(state.transactions).filter(entry=>(!typeFilter || entry.type===typeFilter) && [entry.name,accountName(entry.account),entry.destination?accountName(entry.destination):'',entry.category?categoryName(entry.category):'',entry.type,entry.time || ''].some(value=>value.toLowerCase().includes(query.trim().toLowerCase())));
+ return latest(state.transactions).filter(entry=>(!typeFilter || entry.type===typeFilter) && matchesTransactionQuery(entry, query));
+}
+function updateTransactionResults() {
+ const entries = filteredTransactions();
+ const countEl = document.querySelector('#transaction-match-count');
+ if (countEl) countEl.textContent = matchCountText(entries.length, state.transactions.length);
+ const resultsEl = document.querySelector('#transaction-results');
+ if (resultsEl) resultsEl.innerHTML = table(entries, true);
 }
 function transactionsPage() {
- return heading('Transactions','Find and edit your income, expenses and transfers.')+`<section class="panel"><div class="filters"><input type="search" id="search" aria-label="Search transactions" placeholder="Search transactions…" value="${escape(query)}"><select id="type-filter" aria-label="Transaction type">${options([['','All types'],['income','Income'],['expense','Expense'],['transfer','Transfer']],typeFilter)}</select></div><div id="transaction-results">${table(filteredTransactions(),true)}</div></section>`;
+ const entries = filteredTransactions();
+ return heading('Transactions','Find and edit your income, expenses and transfers.')+`<section class="panel"><div class="filters"><div class="search-wrap search-wrap-grow"><input type="search" id="search" aria-label="Search transactions" placeholder="Search by category, notes, amount, or account..." value="${escape(query)}"><button type="button" class="search-clear" data-action="clear-search" aria-label="Clear search" ${query ? '' : 'hidden'}>×</button></div><select id="type-filter" aria-label="Transaction type">${options([['','All types'],['income','Income'],['expense','Expense'],['transfer','Transfer']],typeFilter)}</select></div><p class="search-count" id="transaction-match-count">${matchCountText(entries.length, state.transactions.length)}</p><div id="transaction-results">${table(entries,true)}</div></section>`;
 }
 function categoriesPage() {
  return heading('Categories','Give each income or expense a place.',button('new-category','Add category','plus','primary'))+`<div class="manage-grid">${['income','expense'].map(type=>`<section class="panel"><div class="panel-head"><h2>${type==='income'?'Income':'Expenses'}</h2></div>${state.categories.filter(item=>item.type===type).map(item=>`<div class="category-row"><span><span class="badge-icon ${type==='income'?'mint':'rose'}">${icon('tag')}</span>${escape(item.name)}</span><button class="icon-btn" data-action="edit-category" data-id="${item.id}" aria-label="Edit ${escape(item.name)}">${icon('edit')}</button></div>`).join('') || '<div class="empty">No categories yet.</div>'}</section>`).join('')}</div>`;
@@ -614,6 +656,7 @@ document.addEventListener('click',event=>{
   'edit-category':()=>editCategory(state.categories.find(item=>item.id===id)),
   'accent':()=>{state.appearance.accent=value;save();document.querySelector(`[data-value="${value}"]`)?.focus();},
   'reset-appearance':()=>{state.appearance={...defaults};save('Appearance reset.');document.querySelector('[data-action=reset-appearance]')?.focus();},
+  'clear-search':()=>{clearTimeout(searchTimer);query='';const el=document.querySelector('#search');if(el){el.value='';el.focus();}const clr=document.querySelector('[data-action=clear-search]');if(clr)clr.hidden=true;updateTransactionResults();},
   'clear-demo':()=>confirmAction('Start with a clean workspace?','This clears all accounts, transactions and category changes in this workspace. Your appearance preferences are kept.','Start fresh',()=>{
    const appearance=state.appearance;
    state=initial(false);state.appearance=appearance;resetOverviewCategoryFilters();finish('Your workspace is ready.');
@@ -624,14 +667,20 @@ document.addEventListener('click',event=>{
 document.querySelector('#new-entry').addEventListener('click',()=>editEntry());
 document.addEventListener('change',event=>{
  const {id,value}=event.target;
- if(id==='type-filter'){typeFilter=value;document.querySelector('#transaction-results').innerHTML=table(filteredTransactions(),true);}
+ if(id==='type-filter'){typeFilter=value;updateTransactionResults();}
  const preferences={'custom-accent':'accent','font-choice':'font','size-choice':'size'};
  if(preferences[id]){state.appearance[preferences[id]]=value;save();document.getElementById(id)?.focus();}
 });
 document.addEventListener('input',event=>{
  if(event.target.id!=='search')return;
- query=event.target.value;
- document.querySelector('#transaction-results').innerHTML=table(filteredTransactions(),true);
+ const value=event.target.value;
+ const clr=document.querySelector('[data-action=clear-search]');
+ if(clr)clr.hidden=!value;
+ clearTimeout(searchTimer);
+ searchTimer=setTimeout(()=>{
+  query=value;
+  updateTransactionResults();
+ },150);
 });
 window.addEventListener('hashchange',render);
 window.addEventListener('resize',drawChart);
