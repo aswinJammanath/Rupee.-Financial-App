@@ -587,6 +587,11 @@ const {overview, drawChart, resetOverviewCategoryFilters} = (() => {
    ? `Cards ${money(cardOwed)} · Loans ${money(loanOwed)}`
    : cardOwed ? 'Credit card amount used' : 'Current across all accounts';
   const income = sum(entries,'income'), spending = sum(entries,'expense');
+  const periodBalance = income - spending;
+  const periodClass = periodBalance > 0 ? 'positive' : periodBalance < 0 ? 'negative' : '';
+  const periodFormatted = periodBalance > 0 ? `+${money(periodBalance)}` : periodBalance < 0 ? `-${money(Math.abs(periodBalance))}` : money(0);
+  const periodTone = periodBalance > 0 ? 'mint' : periodBalance < 0 ? 'rose' : '';
+  const closingNetWorth = accountSummary(range.to).netWorth;
 
   const allMonths = allMonthBuckets(categoryIds);
   const past = pastAnalytics(allMonths);
@@ -606,6 +611,7 @@ const {overview, drawChart, resetOverviewCategoryFilters} = (() => {
     ${stat('Total owed',totalOwed,owedSub,'card','amber')}
     ${stat('Period income',income,'Selected dates and categories','down','mint')}
     ${stat('Period expenses',spending,'Selected dates and categories','up','rose')}
+    ${stat('Period balance',periodBalance,`Closing balance (as of ${displayDate(range.to)}): ${money(closingNetWorth)}`,periodBalance >= 0 ? 'down' : 'up',periodTone,periodClass,periodFormatted)}
    </section>
    ${creditCardsSection(cards)}
    <div class="manage-grid" style="margin-bottom:15px">

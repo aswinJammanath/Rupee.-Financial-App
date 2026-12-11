@@ -130,7 +130,7 @@ function timeMinutes(time) {
 const latest = entries => [...entries].reverse().sort((a,b)=>b.date.localeCompare(a.date) || timeMinutes(b.time) - timeMinutes(a.time));
 const button = (action, label, symbol, extra='') => `<button class="button ${extra}" data-action="${action}">${symbol ? icon(symbol) : ''}${label}</button>`;
 const heading = (title, text, action='') => `<div class="page-head"><div><h1>${title}</h1><p>${text}</p></div>${action}</div>`;
-const stat = (label, amount, sub, symbol, tone='') => `<article class="card"><div class="stat-top"><span class="badge-icon ${tone}">${icon(symbol)}</span>${label}</div><div class="big-number">${money(amount)}</div><small>${sub}</small></article>`;
+const stat = (label, amount, sub, symbol, tone='', valueClass='', formatted=money(amount)) => `<article class="card"><div class="stat-top"><span class="badge-icon ${tone}">${icon(symbol)}</span>${label}</div><div class="big-number ${valueClass}">${formatted}</div><small>${sub}</small></article>`;
 
 function table(entries, editable=false) {
  if(!entries.length)return '<div class="empty">No transactions to show.</div>';
@@ -151,7 +151,7 @@ function accountsPage() {
    const {limit, used, available, utilization} = creditCardMetrics(account, balance);
    const utilText = Number(utilization.toFixed(1)) + '%';
    const detail = limit > 0
-    ? `Credit card · Amount used · ${money(available)} available of ${money(limit)} (${utilText})`
+    ? `Credit card · Credit limit ${money(limit)} · ${money(available)} available (${utilText} used)`
     : 'Credit card · Amount used · Set credit limit';
    return `<article class="card"><div class="stat-top"><span class="account-icon-title"><span class="badge-icon amber">${icon(accountSymbol(account.type))}</span>${escape(account.name)}</span><button class="icon-btn" data-action="edit-account" data-id="${account.id}" aria-label="Edit ${escape(account.name)}">${icon('edit')}</button></div><div class="big-number">${money(used)}</div><small>${detail}</small></article>`;
   }
@@ -573,20 +573,23 @@ function editAccount(account) {
  `${input('Account name','name',account?.name,`required maxlength="${Math.max(60,account?.name.length || 0)}" placeholder="e.g. HDFC Savings"`)}
  ${select('Account type','type',Object.entries(types),account?.type || 'bank')}
  <div class="field" id="limit-field"><label for="credit-limit">Credit limit (₹)</label><input id="credit-limit" name="limit" value="${account?.limit ? account.limit/100 : 0}" inputmode="decimal"><small>Total credit card limit. Kept separate from owned cash and net worth.</small></div>
- <div class="field"><label for="opening" id="opening-label">Opening balance (₹)</label><input id="opening" name="opening" value="${account?(isDebt(account.type)?-account.opening:account.opening)/100:0}" required inputmode="decimal"><small id="opening-help"></small></div>`,
+ <div class="field" id="opening-field"><label for="opening" id="opening-label">Initial balance (₹)</label><input id="opening" name="opening" value="${account && !isDebt(account.type)?account.opening/100:account?-account.opening/100:0}" required inputmode="decimal"><small id="opening-help"></small></div>`,
  data=>{
   const name=data.get('name').trim(), type=data.get('type');
-  const raw=data.get('opening').trim();
-  const negative=raw.startsWith('-');
-  const amount=parsePaise(negative?raw.slice(1):raw);
   if(!name)return 'Enter an account name.';
-  if(!Number.isFinite(amount) || (isDebt(type) && negative))return 'Enter a valid opening amount with up to two decimal places.';
-  const updated={id:account?.id || crypto.randomUUID(),name,type,opening:(isDebt(type)||negative?-1:1)*amount};
+  let updated;
   if (type==='card') {
-   const limitRaw=data.get('limit').trim() || '0';
+   const limitRaw=(data.get('limit') || '0').trim();
    const limit=parsePaise(limitRaw);
    if(!Number.isFinite(limit) || limit<0)return 'Enter a valid credit limit with up to two decimal places.';
-   updated.limit=limit;
+   const opening = account?.type === 'card' ? account.opening : 0;
+   updated={id:account?.id || crypto.randomUUID(),name,type,opening,limit};
+  } else {
+   const raw=(data.get('opening') || '0').trim();
+   const negative=raw.startsWith('-');
+   const amount=parsePaise(negative?raw.slice(1):raw);
+   if(!Number.isFinite(amount) || (isDebt(type) && negative))return 'Enter a valid opening amount with up to two decimal places.';
+   updated={id:account?.id || crypto.randomUUID(),name,type,opening:(isDebt(type)||negative?-1:1)*amount};
   }
   if(account)state.accounts[state.accounts.indexOf(account)]=updated;
   else state.accounts.push(updated);
@@ -607,11 +610,21 @@ function editAccount(account) {
   const debt=isDebt(type);
   const limitField=form.querySelector('#limit-field');
   const limitInput=form.querySelector('#credit-limit');
+  const openingField=form.querySelector('#opening-field');
+  const openingInput=form.querySelector('#opening');
   limitField.hidden=!isCard;
   limitInput.required=isCard;
   limitInput.disabled=!isCard;
-  form.querySelector('#opening-label').textContent=isCard?'Opening amount used (₹)':debt?'Opening amount owed (₹)':'Opening balance (₹)';
-  form.querySelector('#opening-help').textContent=isCard?'Amount already owed on this card before recorded transactions (usually 0).':debt?'Enter the outstanding amount as a positive number.':'Enter the balance before the transactions you plan to record.';
+  openingField.hidden=isCard;
+  openingInput.required=!isCard;
+  openingInput.disabled=isCard;
+  if (isCard) {
+   openingInput.value='0';
+  } else {
+   limitInput.value='0';
+   form.querySelector('#opening-label').textContent=debt?'Opening amount owed (₹)':'Initial / current balance (₹)';
+   form.querySelector('#opening-help').textContent=debt?'Enter the outstanding loan amount as a positive number.':'Enter the initial balance before the transactions you plan to record.';
+  }
  }
  form.elements.type.onchange=updateLabel;
  updateLabel();
